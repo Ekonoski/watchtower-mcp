@@ -102,7 +102,33 @@ class ReferenceTests(unittest.TestCase):
         with patch.object(p,'get',return_value={'results':[1],'next_url':'https://api.massive.com/repeat'}):
             with self.assertRaisesRegex(RuntimeError,'Repeated pagination'):p.pages('https://api.massive.com/repeat')
 
-    def test_split_rejects_history_without_discarding_float(self):
+    def test_split_history_uses_session_shares_in_live_ratio(self):
+        p=Providers('fixture')
+        splits=[{'ticker':'TEST','execution_date':day,'split_from':old,'split_to':new}
+                for day,old,new in [(self.target,1,2),(self.sessions[7],10,1)]]
+        with patch.object(p,'pages',side_effect=[splits,self.bars()]), \
+                patch('analysis.scanner_reference_data.time.time',return_value=self.now):
+            profile=p.load_history('TEST',self.target,self.sessions,self.sessions[0])
+        end=int(datetime(2026,11,2,7,5,tzinfo=ET).timestamp())
+        self.assertEqual(baseline_for(profile,end)['mean_volume'],550)
+        with patch.object(p,'get',return_value={'ticker':'TEST','status':'OK','adjusted':False,
+                'resultsCount':1,'results':[{'t':(end-60)*1000,'v':1100}]}), \
+                patch('analysis.scanner_reference_data.time.time',return_value=end+6):
+            book=TapeBook()
+            book.rest_volume_windows['TEST']=p.completed_volume('TEST',end)
+        book.volume_profiles['TEST']=profile
+        self.assertEqual(book.reference_context('TEST',end+7)['rvol_5m']['ratio'],2)
+        with patch.object(p,'pages',return_value=[splits[0],splits[0]]),self.assertRaisesRegex(ValueError,'ambiguous'):
+            p.load_history('TEST',self.target,self.sessions,self.sessions[0])
+
+    def test_new_leader_admitted_after_background_cap(self):
+        loader=ReferenceLoader(Providers('fixture'),max_symbols=1)
+        loader.request(['AAA','BBB'],self.target,self.now)
+        loader.request(['BBB','CCC'],self.target,self.now+1,leaders={'BBB'})
+        self.assertEqual(loader.pending,['BBB','AAA'])
+        self.assertEqual(loader.deferred,{'CCC'})
+
+    def test_incomplete_split_rejects_history_without_discarding_float(self):
         p=Providers('fixture')
         with patch.object(p,'load_float',return_value={'value':100}), \
              patch.object(p,'get',return_value={'results':{'ticker':'TEST','list_date':'2020-01-01',
