@@ -38,10 +38,16 @@ const Discover = (() => {
     const $=id=>document.getElementById(id);
     const params=new URLSearchParams(location.search), popped=params.get('panel')==='scanner';
     const storageKey='wt.discover.v1.'+(popped?'scanner':'desk');
+    const presetKey='wt.discover.premarket.v1';
     let prefs={};
     try { prefs=JSON.parse(localStorage.getItem(storageKey))||{}; } catch {}
     function message(text){$('window-status').hidden=!text;$('window-status').textContent=text;}
     function save(){try{localStorage.setItem(storageKey,JSON.stringify(prefs));}catch{message('Preferences are available only in this window.');}}
+    if(popped && params.get('restore')==='premarket'){
+      const settings=savedLayout()?.scanner;
+      if(settings){prefs={...prefs,...settings};save();}
+      const url=new URL(location.href);url.searchParams.delete('restore');history.replaceState(null,'',url);
+    }
     let columns=Array.isArray(prefs.columns)?Object.keys(fields).filter(k=>prefs.columns.includes(k)):defaults.slice();
     const options=$('column-options');
     function applyColumns(){
@@ -71,15 +77,78 @@ const Discover = (() => {
       document.body.classList.add('scanner-window');document.title='Watchtower | Discover';
       message(window.opener?'Ticker clicks update your linked trading desk.':'Standalone scanner · open a window from your desk to link charts.');
     }
-    $('open-scanner').onclick=()=>{
+    const presetButton=$('premarket-layout');
+    function savedLayout(){
+      try{return JSON.parse(localStorage.getItem(presetKey));}catch{return null;}
+    }
+    function snapshot(doc){
+      return {
+        view:doc.querySelector('[data-feed].on').dataset.feed,
+        band:doc.getElementById('price-band').value,
+        direction:doc.getElementById('move-filter').value,
+        layout:doc.getElementById('desk-layout').value,
+        columns:[...doc.querySelectorAll('#column-options input:checked')].map(box=>box.value)
+      };
+    }
+    function applySnapshot(settings){
+      const tab=[...document.querySelectorAll('[data-feed]')].find(b=>b.dataset.feed===settings.view);
+      if(!tab || !Array.isArray(settings.columns))return;
+      setColumns(Object.keys(fields).filter(k=>settings.columns.includes(k)));
+      layout.value=settings.layout;layout.onchange();
+      $('price-band').value=settings.band;$('move-filter').value=settings.direction;
+      tab.click();
+    }
+    function refreshPresetButton(){
+      presetButton.textContent=popped?'Save premarket layout':'Open premarket ↗';
+      presetButton.hidden=popped?!window.opener:!savedLayout();
+    }
+    refreshPresetButton();
+    window.addEventListener('storage',e=>{if(e.key===presetKey || e.key===null)refreshPresetButton();});
+    let presetWindow;
+    function openScanner(settings,restore){
       const url=new URL(location.href);
       url.searchParams.set('panel','scanner');
-      url.searchParams.set('band',$('price-band').value);
-      url.searchParams.set('view',document.querySelector('[data-feed].on').dataset.feed);
+      url.searchParams.set('band',settings.band);
+      url.searchParams.set('view',settings.view);
+      if(restore)url.searchParams.set('restore','premarket');
       const win=window.open(url,'_blank','popup,width=980,height=760,resizable=yes,scrollbars=yes');
       if(!win)message('Allow pop-ups for Watchtower to open a scanner window.');
+      return win;
+    }
+    $('open-scanner').onclick=()=>openScanner(snapshot(document),false);
+    presetButton.onclick=()=>{
+      if(popped){
+        try{
+          const desk=window.opener;
+          if(!desk || desk.closed || desk.location.origin!==location.origin)throw Error();
+          const pair={desk:snapshot(desk.document),scanner:snapshot(document)};
+          localStorage.setItem(presetKey,JSON.stringify(pair));
+          desk.postMessage({type:'wt-premarket-saved'},location.origin);
+          message('Premarket layout saved. Use Open premarket on your trading desk.');
+        }catch{message('Could not save both windows. Open a scanner from your trading desk and try again.');}
+        return;
+      }
+      const pair=savedLayout();
+      if(!pair?.desk || !pair?.scanner)return;
+      if(presetWindow && !presetWindow.closed){
+        presetWindow.postMessage({type:'wt-restore-premarket'},location.origin);
+        presetWindow.focus();
+      }else{
+        presetWindow=openScanner(pair.scanner,true);
+        if(!presetWindow)return;
+      }
+      applySnapshot(pair.desk);
+      message('Premarket layout opened.');
     };
     window.addEventListener('message',e=>{
+      if(e.origin!==location.origin)return;
+      if(!popped && e.source?.opener===window && e.data?.type==='wt-premarket-saved'){
+        presetWindow=e.source;refreshPresetButton();
+      }
+      if(popped && e.source===window.opener && e.data?.type==='wt-restore-premarket'){
+        const settings=savedLayout()?.scanner;
+        if(settings)applySnapshot(settings);
+      }
       if(!popped && e.origin===location.origin && e.source?.opener===window && e.data?.type==='wt-select-ticker'
          && typeof e.data.symbol==='string' && /^[A-Z0-9.\-]{1,16}$/.test(e.data.symbol))select(e.data.symbol);
     });
