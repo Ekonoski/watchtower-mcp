@@ -42,7 +42,7 @@ if(typeof document!=='undefined') (()=>{
   const easternTime=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
   const number=v=>n(v)?compactNumber.format(v):'—';
   const et=v=>n(v)?easternTime.format(new Date(v*1000)):'—';
-  let frame=null,selection='',stream=null,lastFrame=0,lastDraw=0,feed='leaders',contextRows=[],contextError='',contextToken=0;
+  let frame=null,selection='',stream=null,lastFrame=0,feed='leaders',contextRows=[],contextError='',contextToken=0;
   let locked=null,user='unidentified',key='',tabVisible=true,connectionLost=false,storageFailed=false;
   const timingSamples=[];let timingDropped=0;
   const discoveries=[],discoveryKeys=new Set();let discoveryOmitted=0;
@@ -68,13 +68,14 @@ if(typeof document!=='undefined') (()=>{
     $('risk-size').textContent=g.error?'—':g.shares.toLocaleString();
     return g;
   }
+  const charts=window.createLinkedCharts();
   function select(symbol){
     if(!/^[A-Z0-9.\-]{1,16}$/.test(symbol)||symbol===selection)return;
     selection=symbol;key='wt.paper-plan.v1:'+user+':'+symbol;loadPlan();
     $('focus-symbol').textContent=symbol;$('chart-link').href='https://www.tradingview.com/chart/?symbol='+encodeURIComponent(symbol);
     $('focus-price').textContent='—';$('focus-volume').textContent='—';$('focus-five').textContent='—';$('focus-stamp').textContent='—';$('volume-stamp').textContent='Timestamp unavailable';$('focus-change').textContent='Day change unavailable';$('focus-source').textContent='Waiting for selected data';
     $('high-volume-context').textContent='Known high and five-minute volume unavailable';
-    drawChart([]);renderContext();showMarketNews();connect();renderRows();
+    charts.select(symbol,undefined,Boolean(frame?.preview));renderContext();showMarketNews();connect();renderRows();
   }
   let arrivalFrameAgeMs=null, previousVisibleFrame=null, largestFrameGap=0;
   let marketNews=null, newsLimit=10, newsPending=false, newsTimer, newsRetryAfter=0;
@@ -130,7 +131,7 @@ if(typeof document!=='undefined') (()=>{
     if(selection)params.set('symbol',selection);
     stream=new EventSource('/api/trading/stream?'+params);
     const currentStream=stream;
-    stream.onopen=()=>{streamOpenedAt=performance.now();};
+    stream.onopen=()=>{streamOpenedAt=performance.now();charts.reconnect();};
     streamOpenedAt=started;
     stream.addEventListener('auth',()=>{stream.close();connectionLost=true;$('feed-state').textContent='Sign in required';$('feed-note').textContent='Open Account & research to sign in, then reload.';});
     stream.onmessage=event=>{
@@ -148,6 +149,10 @@ if(typeof document!=='undefined') (()=>{
       lastFrame=performance.now();connectionLost=false;
       if(frame.preview||frame.notice){$('preview-banner').hidden=false;$('preview-banner').textContent=frame.preview||frame.notice;}
       renderHealth();renderRows();renderFocus();
+      try{charts.observe(frame);}catch(err){
+        $('chart-status').textContent='Chart update unavailable';
+        console.error('Linked chart update failed',err);
+      }
       if(!selection){const first=frame.scanner?.[$('price-band').value]?.leaders?.rows?.[0];if(first)select(first.ticker);}
       if(!document.hidden)requestAnimationFrame(()=>{
         if(document.hidden)return;
@@ -256,27 +261,11 @@ if(typeof document!=='undefined') (()=>{
   function renderFocus(){
     renderContext();
     const r=frame?.selected?.ticker===selection?frame.selected:null;
-    if(!r){$('high-volume-context').textContent='Known high and five-minute volume unavailable';$('focus-source').textContent=selection?'No event received':'No selection';drawChart([]);return;}
+    if(!r){$('high-volume-context').textContent='Known high and five-minute volume unavailable';$('focus-source').textContent=selection?'No event received':'No selection';return;}
     $('high-volume-context').textContent='Known high '+price(r.known_high)+' · full HOD coverage unverified · 5m volume '+number(r.volume_5m?.volume)+' · '+(r.volume_5m?.as_of?et(r.volume_5m.as_of)+' ET':r.volume_5m?.status||'unavailable');
     $('focus-price').textContent=price(r.price);$('focus-change').textContent=n(r.chg_pct)?pct(r.chg_pct)+' vs prior close':'Day change unavailable';$('focus-change').className=color(r.chg_pct);
     $('focus-volume').textContent=number(r.volume);$('volume-stamp').textContent=r.volume_market_at?et(r.volume_market_at)+' ET · '+Math.max(0,effectiveNow()-r.volume_market_at).toFixed(1)+'s old':'Timestamp unavailable';$('focus-five').textContent=pct(r.move_5m);$('focus-five').className=color(r.move_5m);
     $('focus-stamp').textContent=et(r.market_at);$('focus-source').textContent=Math.max(0,effectiveNow()-r.market_at).toFixed(1)+'s since '+(r.price_kind==='Minute snapshot'?'minute start':r.price_kind==='Second aggregate close'?'aggregate close':'event');
-    if(performance.now()-lastDraw>300){drawChart(frame.history||[]);lastDraw=performance.now();}
-  }
-  function drawChart(history){
-    const el=$('price-chart'),rect=el.getBoundingClientRect(),ratio=devicePixelRatio||1;
-    el.width=rect.width*ratio;el.height=rect.height*ratio;const c=el.getContext('2d');c.scale(ratio,ratio);
-    const w=rect.width,h=rect.height;c.clearRect(0,0,w,h);
-    $('chart-empty').hidden=history.length>0;
-    $('chart-status').textContent=history.length?'Observed '+Math.floor(history.at(-1)[0]-history[0][0])+' sec':'Waiting for data';
-    if(!history.length)return;
-    const bins=new Map();for(const x of history){const t=Math.floor(x[0]/60)*60,b=bins.get(t);if(b){b.high=Math.max(b.high,x[2]);b.low=Math.min(b.low,x[3]);b.close=x[1];}else bins.set(t,{t,open:x[4],high:x[2],low:x[3],close:x[1]});}
-    const bars=[...bins.values()],hi=Math.max(...bars.map(x=>x.high)),lo=Math.min(...bars.map(x=>x.low)),pad=Math.max((hi-lo)*.14,hi*.001),min=lo-pad,max=hi+pad;
-    const chartW=w-63,chartH=h-28,y=v=>8+(max-v)/(max-min)*(chartH-12);
-    c.font='10px Consolas';c.textAlign='left';for(let i=0;i<5;i++){const value=min+(max-min)*i/4,yy=y(value);c.strokeStyle='#253240';c.lineWidth=.5;c.beginPath();c.moveTo(0,yy);c.lineTo(chartW,yy);c.stroke();c.fillStyle='#8b9db2';c.fillText(value.toFixed(2),chartW+8,yy+3);}
-    const start=bars[0].t,end=Math.max(start+600,bars.at(-1).t+60),step=chartW/((end-start)/60);
-    bars.forEach(b=>{const x=(b.t-start)/(end-start)*chartW+step/2;c.strokeStyle=c.fillStyle=b.close>=b.open?'#59d5ad':'#fa8190';c.lineWidth=1;c.beginPath();c.moveTo(x,y(b.high));c.lineTo(x,y(b.low));c.stroke();c.fillRect(x-step*.27,Math.min(y(b.open),y(b.close)),step*.54,Math.max(1,Math.abs(y(b.close)-y(b.open))));});
-    c.fillStyle='#8b9db2';[0,Math.floor(bars.length/2),bars.length-1].filter((x,i,a)=>a.indexOf(x)===i).forEach(i=>{const b=bars[i];c.fillText(et(b.t).slice(0,5),Math.max(0,(b.t-start)/(end-start)*chartW-8),h-7);});
   }
   async function loadContext(){
     const token=++contextToken;
@@ -311,7 +300,7 @@ if(typeof document!=='undefined') (()=>{
   $('new-plan').onclick=()=>{locked=null;store();applyPlan();};
   $('export-plan').onclick=()=>{if(!locked)return;const url=URL.createObjectURL(new Blob([JSON.stringify(locked,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='watchtower-paper-plan-'+selection+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   $('export-timing').onclick=()=>{
-    const payload={exported_at:new Date().toISOString(),samples:timingSamples,omitted_samples:timingDropped,
+    const payload={exported_at:new Date().toISOString(),samples:timingSamples,omitted_samples:timingDropped,chart_updates:charts.exportTiming(),
       note:'Last 1000 visible-tab frame samples. Wall-clock ages include clock offset; latest_event_age is the newest stream event, not all trades. Selected-event age includes inactivity. Monotonic callback time includes parsing and rendering work before requestAnimationFrame; it does not prove physical screen paint or Warrior parity.'};
     const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'})),a=document.createElement('a');
     a.href=url;a.download='watchtower-browser-timing.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -349,7 +338,6 @@ if(typeof document!=='undefined') (()=>{
   $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};$('move-filter').onchange=renderRows;$('price-band').onchange=changeView;
   document.querySelectorAll('[data-feed]').forEach(b=>b.onclick=()=>{feed=b.dataset.feed;document.querySelectorAll('[data-feed]').forEach(x=>x.classList.toggle('on',x===b));changeView();});
   $('density').onclick=()=>{const compact=document.body.classList.toggle('compact');$('density').setAttribute('aria-pressed',String(compact));$('density').textContent=compact?'Comfortable view':'Compact view';};
-  window.addEventListener('resize',()=>drawChart(frame?.history||[]));
   document.addEventListener('visibilitychange',()=>{tabVisible=!document.hidden;previousVisibleFrame=null;});
   setInterval(()=>{if(!tabVisible)return;$('clock').textContent=et(Date.now()/1000)+' ET';const elapsed=lastFrame?(performance.now()-lastFrame)/1000:null;$('frame-age').textContent=elapsed===null?'—':elapsed.toFixed(1)+'s ago';if(elapsed>3){$('feed-state').textContent='Browser stream interrupted';$('feed-state').className='amber';}else renderHealth();renderRows();renderFocus();},1000);
   setInterval(loadContext,60000);

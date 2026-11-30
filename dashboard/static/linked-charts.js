@@ -1,0 +1,204 @@
+/* TradingView renders Watchtower bars. The stock connection belongs to the scanner. */
+'use strict';
+const sessionDate = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York', year:'numeric', month:'2-digit', day:'2-digit'});
+const sessionClock = new Intl.DateTimeFormat('en-GB', {timeZone:'America/New_York', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23'});
+const sessionOf = ts => sessionDate.format(ts*1000);
+const clockOf = ts => sessionClock.format(ts*1000);
+const bucketOf = (ts, interval) => Math.floor(ts / interval) * interval;
+
+// Rows are [time,open,high,low,close,volume]. Incoming snapshots repeat an evolving
+// one-second OHLCV row. Replace each second before aggregating to avoid double counting.
+function groupBars(rows, key) {
+  const result = [];
+  for (const row of rows) {
+    const slot = key(row[0]);
+    if (slot === null) continue;
+    const last = result.at(-1);
+    if (last && last[0] === slot) {
+      last[2] = Math.max(last[2],row[2]);
+      last[3] = Math.min(last[3],row[3]);
+      last[4] = row[4];
+      last[5] += row[5];
+    } else result.push([slot,...row.slice(1)]);
+  }
+  return result;
+}
+
+class ChartBook {
+  constructor(day) {
+    this.day=day;
+    this.seconds=new Map();
+    this.history=[];
+    this.cutoff=0;
+    this.signature='';
+  }
+  seed(rows, cutoff) {
+    this.cutoff=cutoff;
+    this.history=rows;
+    for (const ts of this.seconds.keys()) if(ts<cutoff) this.seconds.delete(ts);
+  }
+  observe(rows) {
+    const last=rows.at(-1);
+    if (!last || last[0]<this.cutoff || sessionOf(last[0])!==this.day ||
+        clockOf(last[0])<'04:00:00' || clockOf(last[0])>='20:00:00') return null;
+    const signature=last.join('|');
+    if (signature===this.signature) return null;
+    // Frames carry overlapping histories. Only the last previously seen second can change.
+    const floor=Math.max(this.cutoff,this.latestSecond??0);
+    for(let i=rows.length-1;i>=0;i--) {
+      const [stamp,close,high,low,open,volume]=rows[i];
+      const ts=Math.floor(stamp);
+      if(ts<floor) break;
+      if (sessionOf(stamp)===this.day && clockOf(stamp)>='04:00:00' && clockOf(stamp)<'20:00:00')
+        this.seconds.set(ts,[ts,open,high,low,close,volume??0]);
+    }
+    this.signature=signature;
+    this.latestSecond=Math.floor(last[0]);
+    return last;
+  }
+  bars() {
+    const live=[...this.seconds.values()].sort((a,b)=>a[0]-b[0]);
+    return this.history.concat(groupBars(live,t=>bucketOf(t,10)));
+  }
+}
+
+if(typeof module!=='undefined') module.exports={groupBars,ChartBook,bucketOf};
+if(typeof document!=='undefined') window.createLinkedCharts=function(){
+  const grid=document.getElementById('linked-grid'), status=document.getElementById('chart-status');
+  const timing=document.getElementById('chart-timing'), notes=document.getElementById('chart-history-status');
+  const samples=[]; let dropped=0;
+  const panes=[['1 minute',60],['10 seconds',10],['5 minutes',300],['Daily',86400]].map(([name,interval])=>{
+    const box=document.createElement('section'), heading=document.createElement('div');
+    const title=document.createElement('b'), expand=document.createElement('button'), host=document.createElement('div');
+    title.textContent=name; expand.type='button'; expand.textContent='Expand'; expand.className='quiet';
+    expand.setAttribute('aria-label','Expand '+name+' chart'); host.className='linked-canvas';
+    heading.className='linked-heading'; heading.append(title,expand);box.append(heading,host);grid.append(box);
+    expand.onclick=()=>{
+      const large=box.classList.toggle('expanded');
+      for (const sibling of grid.children) if(sibling!==box)sibling.hidden=large;
+      expand.textContent=large?'Restore':'Expand'; expand.setAttribute('aria-label',expand.textContent+' '+name+' chart');
+    };
+    const daily=interval===86400;
+    const chart=LightweightCharts.createChart(host,{
+      autoSize:true, layout:{background:{color:'#111a24'},textColor:'#a7b8c8',fontSize:10},
+      grid:{vertLines:{color:'#1e2b38'},horzLines:{color:'#24313f'}},
+      timeScale:{timeVisible:!daily,secondsVisible:interval===10,borderVisible:false,
+        ...(!daily&&{tickMarkFormatter:t=>clockOf(t).slice(0,interval===10?8:5)})},
+      localization:daily?{}:{timeFormatter:t=>clockOf(t)+' ET'},rightPriceScale:{borderVisible:false}
+    });
+    const candle=chart.addSeries(LightweightCharts.CandlestickSeries,{
+      upColor:'#59d5ad',downColor:'#fa8190',wickUpColor:'#59d5ad',wickDownColor:'#fa8190',borderVisible:false,priceLineVisible:false
+    });
+    candle.priceScale().applyOptions({scaleMargins:{top:.08,bottom:.24}});
+    const volume=chart.addSeries(LightweightCharts.HistogramSeries,{priceScaleId:'v',priceFormat:{type:'volume'},priceLineVisible:false,lastValueVisible:false});
+    volume.priceScale().applyOptions({scaleMargins:{top:.84,bottom:0}});
+    return {name,interval,chart,candle,volume,title,last:null};
+  });
+  let ticker='',day='',book, daily=[], revision=0, cancellation,refreshAt=0,source='',baseline=true;
+  let messages={}, lastFrame=null, replay=false;
+  const ohlc = ([time,open,high,low,close])=>({time,open,high,low,close});
+  const vol = ([time,open,,,close,value])=>({time,value,color:close>=open?'#326957':'#79434b'});
+  function show(rows,p,reset) {
+    const latest=rows.at(-1);
+    if(latest){
+      const places=latest[4]<1?4:2;
+      if(p.places!==places){
+        p.candle.applyOptions({priceFormat:{type:'price',precision:places,minMove:10**-places}});
+        p.places=places;
+      }
+    }
+    if(reset || !p.last){
+      p.candle.setData(rows.map(ohlc));p.volume.setData(rows.map(vol));
+      if(rows.length && (!p.last || (reset && !p.loaded)))p.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,rows.length-55)-1,to:rows.length+2});
+    }else{
+      for(let i=rows.length-1;i>=0;i--) {
+        if(rows[i][0]<=p.last[0] || i===0){
+          for(const r of rows.slice(i)){
+            if(r[0]<p.last[0] || (r[0]===p.last[0] && r.every((v,j)=>v===p.last[j])))continue;
+            p.candle.update(ohlc(r));p.volume.update(vol(r));
+          }
+          break;
+        }
+      }
+    }
+    p.last=rows.at(-1)||null;
+  }
+  let completed=[], dailyCurrent=null;
+  function render(reset) {
+    // Full history changes only on backfill. Each live frame re-aggregates the open
+    // five-minute window plus any new bars and updates just the affected series tails.
+    let rows=book.bars();
+    if(reset){
+      const rth=rows.filter(r=>{const t=clockOf(r[0]);return t>='09:30:00'&&t<'16:00:00';});
+      const boundary=book.cutoff?bucketOf(book.cutoff,300):0;
+      completed=groupBars(rth.filter(r=>r[0]<boundary),()=>day);
+    }
+    const tailStart=book.cutoff?bucketOf(book.cutoff,300):0;
+    const tail=rows.slice(lowerBound(rows,tailStart));
+    if(!reset)rows=tail;
+    const partial=groupBars(tail.filter(r=>{const t=clockOf(r[0]);return t>='09:30:00'&&t<'16:00:00';}),()=>day);
+    dailyCurrent=groupBars(completed.concat(partial),()=>day)[0];
+    for(const p of panes){
+      const bars=p.interval===86400?(reset?daily.concat(dailyCurrent?[dailyCurrent]:[]):(dailyCurrent?[dailyCurrent]:daily.slice(-1))):
+        p.interval===10?rows:groupBars(rows,t=>bucketOf(t,p.interval));
+      show(bars,p,reset);
+    }
+  }
+  function lowerBound(rows,time){
+    let low=0,high=rows.length;
+    while(low<high){const mid=(low+high)>>>1;if(rows[mid][0]<time)low=mid+1;else high=mid;}
+    return low;
+  }
+  function labels(){notes.textContent=Object.values(messages).join(' · ');}
+  async function load(period, token){
+    try{
+      const res=await fetch('/api/trading/chart-history?'+new URLSearchParams({symbol:ticker,period}),{signal:cancellation.signal});
+      if(!res.ok)throw Error('HTTP '+res.status);
+      const data=await res.json();
+      if(token!==revision || data.symbol!==ticker || data.session!==day)return;
+      if(period==='daily')daily=data.bars;
+      else if(data.cutoff>=book.cutoff)book.seed(data.bars,data.cutoff);
+      else return;
+      messages[period]=period==='daily'?(daily.length?'Daily history through '+daily.at(-1)[0]:'No prior daily bars'):
+        (data.bars.length?'Massive history through '+clockOf(data.cutoff)+' ET':'No completed history bars returned');
+      render(true);
+      for(const p of panes)if((p.interval===86400)===(period==='daily'))p.loaded=true;
+    }catch(err){if(token!==revision || err.name==='AbortError')return;messages[period]=period+' history unavailable ('+err.message+')';}
+    labels();
+  }
+  function select(symbol,session=sessionOf(Date.now()/1000),isReplay=false){
+    cancellation?.abort(); cancellation=new AbortController();revision++;
+    ticker=symbol;day=session;book=new ChartBook(day);daily=[];completed=[];dailyCurrent=null;replay=isReplay;lastFrame=null;baseline=true;
+    for(const p of panes){p.last=null;p.loaded=false;p.title.textContent=symbol+' · '+p.name;show([],p,true);}
+    status.textContent='Waiting for selected trades'; timing.textContent='';
+    messages=replay?{history:'Recorded scanner frames'}:{intraday:'Loading intraday history',daily:'Loading daily history'};labels();
+    refreshAt=Date.now()+180000;
+    if(!replay){load('intraday',revision);load('daily',revision);}
+  }
+  function observe(frame){
+    if(!ticker)return;
+    const session=sessionOf(frame.preview_now||frame.sent_at||Date.now()/1000);
+    if(session!==day || Boolean(frame.preview)!==replay)select(ticker,session,Boolean(frame.preview));
+    if(!replay && Date.now()>refreshAt){refreshAt=Date.now()+180000;load('intraday',revision);if(!daily.length)load('daily',revision);}
+    if(source && frame.chart_generation && frame.chart_generation!==source)select(ticker,session,replay);
+    source=frame.chart_generation;
+    if(frame.selected?.ticker!==ticker)return;
+    const event=book.observe(frame.history||[]);
+    if(!event)return;
+    render(false);
+    const [ts,price]=event, slot=bucketOf(ts,10), token=revision, initial=baseline;
+    baseline=false;lastFrame=ts;
+    const bar=panes.find(p=>p.interval===10).last;
+    status.textContent='10s bar '+clockOf(slot)+' ET · last trade '+clockOf(ts)+' ET · $'+Number(price).toFixed(price<1?4:2);
+    if(replay || document.hidden)return;
+    requestAnimationFrame(()=>{
+      if(token!==revision || document.hidden || lastFrame!==ts)return;
+      const callback=Date.now();
+      timing.textContent=(initial?'Initial snapshot':'Chart update')+' · '+((callback-ts*1000)/1000).toFixed(2)+'s from trade to draw callback (clock-dependent)';
+      if(samples.length>=50000){samples.splice(0,5000);dropped+=5000;}
+      samples.push({symbol:ticker,bar_start:slot,trade_at:ts,last:price,bar_ohlcv:bar,draw_callback_ms:callback,initial_snapshot:initial});
+    });
+  }
+  return {select,observe,reconnect:()=>{baseline=true;},exportTiming:()=>({samples,omitted:dropped})};
+};
+
