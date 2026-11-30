@@ -91,6 +91,29 @@ class Providers:
         if len(sessions)!=14:raise RuntimeError('Fourteen prior market sessions unavailable')
         return sessions
 
+    def completed_volume(self,ticker,end):
+        """One bounded, unadjusted REST window after its five minutes closed."""
+        if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker) or end%60 or end>time.time()-4:
+            raise ValueError('Invalid completed five-minute request')
+        start=end-300
+        data=self.get(f'https://api.massive.com/v2/aggs/ticker/{ticker}/range/1/minute/{start*1000}/{end*1000-1}?adjusted=false&sort=asc&limit=10')
+        rows=data.get('results',[])
+        if (data.get('ticker')!=ticker or data.get('status')!='OK' or data.get('adjusted') is not False
+            or data.get('next_url') or not isinstance(rows,list) or data.get('resultsCount')!=len(rows)):
+            raise ValueError('Completed five-minute response missing, delayed or incomplete')
+        seen={}
+        for row in rows:
+            stamp=row['t'];value=row['v']
+            if (stamp%60000 or not start*1000<=stamp<end*1000 or stamp in seen or
+                not isinstance(value,(int,float)) or not math.isfinite(value) or value<0):
+                raise ValueError('Invalid or duplicate minute in completed volume response')
+            seen[stamp]=value
+        return {'volume':sum(seen.values()),'complete':True,'as_of':end,'received_at':time.time(),
+                'window_seconds':300,'source':'Massive REST minute bars','bar_count':len(seen),
+                'trade_scope':'provider_eligible_aggregate_trades','session_scope':'extended_04_20_ET',
+                'session_date':datetime.fromtimestamp(end,ET).date().isoformat(),
+                'adjustment_basis':'unadjusted_no_splits_in_window','method':'same_clock_5m_14_sessions'}
+
     def load(self,ticker,target,sessions):
         if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker):raise ValueError('Invalid ticker')
         result={'ticker':ticker,'target_session':target,'float':None,'history':None,'market_cap':None,'errors':{}}
@@ -236,6 +259,7 @@ class ReferenceLoader:
             if ticker not in self.attempted and len(set(self.attempted)|set(self.pending))>=self.max_symbols:
                 self.deferred.add(ticker);continue
             self.pending.append(ticker)
+            self.deferred.discard(ticker)
         # A newly selected stock or a new leading gainer must not wait behind
         # yesterday's ordering of the same pending queue. Unselected work stays queued.
         priority={ticker:i for i,ticker in reversed(list(enumerate(tickers)))}
@@ -277,4 +301,4 @@ class ReferenceLoader:
         return {'status':self.status,'target_session':self.target,'loaded_count':len(self.loaded),
             'pending_count':len(self.pending),'deferred_count':len(self.deferred),'symbol_cap':self.max_symbols,
             'failed_count':len(self.errors),'errors':dict(self.errors),
-            'scope':'Selected symbol plus top 30 active $3–20 day gainers; references do not gate lists yet'}
+            'scope':'Selected symbol, displayed $1–20 Leaders and Moving now names, then active $1–20 gainers'}

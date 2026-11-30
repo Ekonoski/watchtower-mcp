@@ -74,23 +74,42 @@ if(typeof document!=='undefined') (()=>{
   const discover=Discover.create({select,repaint:renderRows});
   let bellAudio=null,bellEnabled=false,previousMovers=null,lastBell=-Infinity;
   try{const tone=localStorage.getItem('wt.run-tone');if(['bell','double','soft'].includes(tone))$('run-tone').value=tone;}catch{}
+  const bellVolume=$('bell-volume');
+  try{
+    const saved=localStorage.getItem('wt.bell-volume');
+    if(saved!==null && Number.isFinite(Number(saved)))bellVolume.value=saved;
+  }catch{}
+  function showBellVolume(){$('bell-percent').textContent=bellVolume.value+'%';}
+  showBellVolume();
+  bellVolume.oninput=showBellVolume;
+  bellVolume.onchange=()=>{try{localStorage.setItem('wt.bell-volume',bellVolume.value);}catch{}};
+  async function prepareAudio(){
+    try{bellAudio??=new AudioContext();await bellAudio.resume();return bellAudio.state==='running';}
+    catch{return false;}
+  }
   function ring(){
-    if(bellAudio?.state!=='running')return;
+    if(bellAudio?.state!=='running'||Number(bellVolume.value)===0)return;
     const tone=$('run-tone').value,start=bellAudio.currentTime;
-    for(const delay of (tone==='double'?[0,.14]:[0])){
-      const osc=bellAudio.createOscillator(),gain=bellAudio.createGain(),at=start+delay;
-      osc.frequency.value=tone==='soft'?590:900;
-      gain.gain.setValueAtTime(.0001,at);gain.gain.exponentialRampToValueAtTime(.12,at+.01);
-      gain.gain.exponentialRampToValueAtTime(.0001,at+.19);
-      osc.connect(gain);gain.connect(bellAudio.destination);osc.start(at);osc.stop(at+.20);
-      osc.onended=()=>{osc.disconnect();gain.disconnect();};
+    const level=Number(bellVolume.value)/100,soft=tone==='soft';
+    const notes=tone==='double'?[[0,698],[.19,880]]:[[0,soft?523:784]];
+    for(const [delay,note] of notes){
+      for(const [multiple,weight,tail] of [[1,.55,.42],[2,.21,.26],[soft ? 3 : 2.76,soft ? .04 : .15,.17]]){
+        const osc=bellAudio.createOscillator(),gain=bellAudio.createGain(),at=start+delay;
+        const peak=weight*level;
+        osc.frequency.value=note*multiple;
+        gain.gain.setValueAtTime(.0001,at);gain.gain.linearRampToValueAtTime(peak,at+.008);
+        gain.gain.exponentialRampToValueAtTime(peak*.30,at+tail*.40);
+        gain.gain.exponentialRampToValueAtTime(.0001,at+tail);
+        osc.connect(gain);gain.connect(bellAudio.destination);osc.start(at);osc.stop(at+tail+.01);
+        osc.onended=()=>{osc.disconnect();gain.disconnect();};
+      }
     }
   }
+  $('preview-bell').onclick=async()=>{if(await prepareAudio())ring();else $('preview-bell').textContent='Audio unavailable · retry';};
   $('run-tone').onchange=()=>{try{localStorage.setItem('wt.run-tone',$('run-tone').value);}catch{}if(bellEnabled)ring();};
   $('run-bell').onclick=async()=>{
     if(!bellEnabled){
-      try{bellAudio??=new AudioContext();await bellAudio.resume();}
-      catch{$('run-bell').textContent='Audio unavailable · retry';return;}
+      if(!await prepareAudio()){$('run-bell').textContent='Audio unavailable · retry';return;}
     }
     bellEnabled=!bellEnabled;previousMovers=null;
     $('run-bell').setAttribute('aria-pressed',String(bellEnabled));
@@ -317,6 +336,18 @@ if(typeof document!=='undefined') (()=>{
     const field=dayRank?'chg_pct':feed==='alerts'?'move_pct':'move_1m';
     rows=rows.filter(r=>r.price>=low&&r.price<=high&&(!query||r.ticker.includes(query))&&
       (direction==='all'||(direction==='up'?r[field]>0:r[field]<0)));
+    const now=effectiveNow();
+    const hasLivePrice=r=>dayRank&&n(r.tape_at)&&n(r.tape_price);
+    const storyFor=r=>frame.preview?null:newsByTicker.get(r.ticker)?.find(s=>s.published_at<=now);
+    const contextFor=r=>feed==='alerts'?{...r,...r.reference_context}:r;
+    const shortFor=r=>frame.preview||feed==='alerts'?null:discover.shortFor(r.ticker);
+    rows=Discover.sortRows(rows,discover.sort,(r,key)=>{
+      if(key==='symbol')return r.ticker;
+      if(key==='price')return hasLivePrice(r)?r.tape_price:r.price;
+      if(key==='move')return feed==='volume'?r.volume_5m?.volume:r[field];
+      if(key==='age'){const at=hasLivePrice(r)?r.tape_at:r.market_at;return n(at)?now-at:null;}
+      return Discover.metricValue(key,contextFor(r),shortFor(r),key==='news'?storyFor(r):null,now);
+    });
     // Capture first display in the selected view only, with its filters.
     // Do not mislabel server events or off-screen lists as visible discoveries.
     const observedRows=rows.map(r=>({...r})),observedFrame=frame,observedFeed=feed;
@@ -346,10 +377,9 @@ if(typeof document!=='undefined') (()=>{
     $('move-empty').querySelector('h3').textContent=query?'No match in this view':'No qualifying names';
     $('move-empty').querySelector('p').textContent='Select another view or price range. Enter a ticker to inspect it directly. Unknown history is not a zero reading.';
     discover.loadShort(rows,frame.preview || feed==='alerts');
-    const now=effectiveNow();
     const body=$('mover-body');
     rows.forEach((r,index)=>{
-      const hasTape=dayRank&&n(r.tape_at)&&n(r.tape_price);
+      const hasTape=hasLivePrice(r);
       const priceStamp=hasTape?r.tape_at:r.market_at;
       const age=n(priceStamp)?effectiveNow()-priceStamp:null,stale=age===null||age>15;
       const held=feed==='focus'?`<small>${stale?'Stale price · ':''}${r.attention_state==='holding'?'Pullback / cooling':'Qualified'} · ${Math.max(0,r.hold_remaining_seconds-(effectiveNow()-frame.sent_at)).toFixed(0)}s hold</small>`:'';
@@ -370,8 +400,8 @@ if(typeof document!=='undefined') (()=>{
           cells.push(age===null?'—':age.toFixed(1)+'s'+(stale?'<small>Stale</small>':''));
           classes.push(stale?'amber':'');titles.push(n(priceStamp)?et(priceStamp)+' ET':'Price timestamp unavailable');
         }else{
-          const story=col==='news' && !frame.preview?newsByTicker.get(r.ticker)?.find(s=>s.published_at<=now):null;
-          const [value,stamp,title,newsBand]=Discover.metric(col,feed==='alerts'?{...r,...r.reference_context}:r,frame.preview || feed==='alerts'?null:discover.shortFor(r.ticker),story,now);
+          const story=col==='news'?storyFor(r):null;
+          const [value,stamp,title,newsBand]=Discover.metric(col,contextFor(r),shortFor(r),story,now);
           let display=esc(value);
           if(newsBand){
             const inside='<span class="news-age '+newsBand+'">'+display+'</span>';
@@ -391,7 +421,7 @@ if(typeof document!=='undefined') (()=>{
       while(tr.cells.length>cells.length)tr.deleteCell(-1);
     });
     while(body.rows.length>rows.length)body.deleteRow(-1);
-    $('movers').querySelector('th:nth-child(3)').textContent=dayRank?'DAY %':feed==='volume'?'5M VOL':feed==='alerts'?'MOVE':'1 MIN';
+    discover.setMoveTitle(dayRank?'DAY %':feed==='volume'?'5M VOL':feed==='alerts'?'MOVE':'1 MIN');
     const rule=feed==='volume'?'Completed observed five-minute aggregate window; not RVOL.':dayRank?'Day rank and price band use the latest aggregate close, or the observed trade until a bar is available. Price and age show the newer observation.':feed==='fresh'?'At least +3% in an observed minute; prices ≤15s old.':feed==='focus'?'Retain for 5 minutes after last +10% day or +3%/minute qualification; newest arrivals first.':'5 / 10 minute threshold history; these are past alerts.';
     $('coverage-note').textContent=`${rows.length} shown · ${view?.omitted??frame.alerts_omitted??0} omitted by cap. ${rule} ${group?.warming??0} warming one-minute histories; ${group?.missing_day_reference??0} missing prior closes. Thresholds are research defaults, not entry signals.`;
     if(feed==='companies'){

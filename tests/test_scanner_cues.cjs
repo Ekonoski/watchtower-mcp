@@ -16,3 +16,11 @@ for(const update of [tick,{market_at:99,price:4},{market_at:101,price:3},{market
   assert.equal(qualifyingUptick(tick,update),false);
 }
 console.log('Publication age, band boundaries, missing timestamps and repeat upticks passed.');
+const {sortRows,metricValue}=require('../dashboard/static/discover.js');
+const rows=[{volume:900},{volume:null},{volume:2000},{volume:0}];
+for(const [direction,expected] of [['ascending',[0,900,2000,null]],['descending',[2000,900,0,null]]]){
+  assert.deepEqual(sortRows(rows,{key:'volume',direction},(row,key)=>metricValue(key,row)).map(r=>r.volume),expected);
+}
+assert.equal(metricValue('rvol',{rvol_5m:{status:'unavailable',ratio:3}}),null);
+assert.equal(metricValue('rvol',{rvol_5m:{status:'available',ratio:0}}),0);
+assert.equal(metricValue('shortVol',{}, {reported_volume:80,short_volume:10}),.125);

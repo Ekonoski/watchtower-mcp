@@ -13,6 +13,28 @@ from analysis.live_tape import TapeBook,LiveTape
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_sparse_rest_window_recovers_after_restart_and_expires(self):
+        end=int(datetime(2026,11,2,7,5,tzinfo=ET).timestamp())
+        p=Providers('fixture')
+        response={'status':'OK','adjusted':False,'ticker':'TEST','resultsCount':1,
+                  'results':[{'t':(end-120)*1000,'v':500}]}
+        with patch.object(p,'get',return_value=response),patch('analysis.scanner_reference_data.time.time',return_value=end+6):
+            recovered=p.completed_volume('TEST',end)
+        book=TapeBook();book.rest_volume_windows['TEST']=recovered;book.volume_profiles['TEST']=self.profile()
+        self.assertIsNone(book.reference_context('TEST',end+5)['rvol_5m']['ratio'])
+        rv=book.reference_context('TEST',end+7)['rvol_5m']
+        self.assertEqual(rv['ratio'],500/rv['baseline']['mean_volume'])
+        self.assertIsNone(book.reference_context('TEST',end+76)['rvol_5m']['ratio'])
+        for bad in [dict(response,status='DELAYED'),dict(response,resultsCount=2),dict(response,ticker='WRONG')]:
+            with patch.object(p,'get',return_value=bad),self.assertRaises(ValueError):p.completed_volume('TEST',end)
+
+    def test_reference_priority_follows_actual_display(self):
+        s=LiveTape();s.selected='PICK';s.scanner_frame_at=self.now
+        s.scanner_frame={'one_to_twenty':{'leaders':{'rows':[{'ticker':'LOW','price':1.20}]},
+                                       'fresh':{'rows':[{'ticker':'FAST','price':1.10}]}}}
+        self.assertEqual(s.displayed_reference_names(self.now),['PICK','LOW','FAST'])
+        self.assertEqual(s.displayed_reference_names(self.now+25),['PICK'])
+
     def setUp(self):
         self.target='2026-11-02'
         start=datetime(2026,10,13)
@@ -96,7 +118,9 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(row['rvol_5m']['current']['as_of'],start+300)
         self.assertTrue(row['float_reference']['qualifies_under_20m'])
         self.assertIsNone(book.snapshot(start+376,'TEST')['selected']['rvol_5m']['ratio'])
+        self.assertEqual(book.reference_context('TEST',start+376)['rvol_5m']['label'],'Stale')
         book.reset_windows()
+        self.assertEqual(book.reference_context('TEST',start+377)['rvol_5m']['label'],'No window')
         self.assertIsNone(book.snapshot(start+377,'TEST')['selected']['rvol_5m']['ratio'])
 
     def test_queue_cap_retry_and_cache(self):

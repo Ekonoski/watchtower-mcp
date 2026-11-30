@@ -35,6 +35,9 @@
 #movers th:first-child{z-index:3}
 #movers td.missing{color:var(--muted)}
 .news-age{display:inline-block;padding:2px 6px;border-radius:4px;font-weight:700}
+#movers th button{font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit;background:none;border:0;padding:2px 0;white-space:nowrap;cursor:pointer}
+#movers th[aria-sort] button,#movers th button:hover{color:#a9d4ff}
+.bell-controls{align-items:center}.bell-controls label{display:inline-flex;align-items:center;gap:6px}.bell-controls input[type=range]{width:86px;accent-color:#92bfff}.bell-controls output{font-variant-numeric:tabular-nums}
 .news-age.fresh{background:#9d2036;color:#fff}
 .news-age.recent{background:#fb9848;color:#231509}
 .news-age.older{background:#f5d66a;color:#292310}
