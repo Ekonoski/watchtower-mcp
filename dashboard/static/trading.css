@@ -12,3 +12,46 @@
 .linked-heading select{background:var(--panel);color:var(--text);font-size:11px;border:1px solid var(--line);border-radius:5px;padding:2px}
 .linked-heading [aria-pressed=true]{color:#ffcc69;border-color:#ad8947}.drawing-hint:not(:empty){display:block;color:#ffcc69;padding:3px 8px 5px}
 .drawing-line,.drawing-line canvas{cursor:crosshair!important}
+
+/* Discover layouts keep the ticker and its chart accessible on smaller monitors. */
+.layout-choice,.scanner-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.layout-choice{font-size:12px;color:var(--muted)}
+.layout-choice select{background:#121e2b;color:var(--text);border:1px solid var(--line);padding:6px;border-radius:5px}
+.movers-panel,.focus-column,.chart-panel{min-width:0}
+.scanner-toolbar{position:relative;overflow:visible}
+#scanner-columns{position:static}
+#scanner-columns summary,.scanner-exports summary{cursor:pointer}
+#scanner-columns fieldset{position:absolute;z-index:8;top:100%;left:10px;right:10px;max-width:330px;margin:0;padding:12px 15px;background:#162536;color:var(--text);border:1px solid #445a70;border-radius:8px;box-shadow:0 8px 24px #0008}
+#scanner-columns legend{background:#162536;padding:0 5px;font-size:12px}
+#column-options{display:grid;grid-template-columns:1fr 1fr;gap:9px 6px;margin:0 0 12px}
+#column-options label{font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer}
+#column-options input{accent-color:var(--accent)}
+#window-status,.scanner-exports{padding:7px 16px;font-size:11px;color:var(--muted)}
+.scanner-exports .panel-foot{padding-left:0;padding-right:0}
+#movers{width:max-content;min-width:100%;border-spacing:0}
+#movers td,#movers th{white-space:nowrap;font-variant-numeric:tabular-nums}
+#movers td:first-child,#movers th:first-child{position:sticky;left:0;background:var(--panel,#111c28);z-index:1}
+#movers tr.selected td:first-child{background:#1a2c40}
+#movers th:first-child{z-index:3}
+#movers td.missing{color:var(--muted)}
+@media(min-width:1000px){
+ body[data-layout="scan"] .workspace{grid-template-columns:minmax(480px,1.55fr) minmax(350px,1fr)}
+ body[data-layout="chart"] .workspace{grid-template-columns:minmax(250px,.62fr) minmax(520px,1.8fr)}
+ body:is([data-layout="scan"],[data-layout="chart"]) .plan-panel{grid-column:1/-1}
+}
+body.scanner-window .rail,body.scanner-window .focus-column,body.scanner-window .plan-panel,
+body.scanner-window .layout-choice,body.scanner-window #open-scanner,body.scanner-window .healthbar>div:nth-child(4),
+body.scanner-window .header-tools>a,body.scanner-window header .eyebrow{display:none}
+body.scanner-window .app{margin:0;padding:12px}
+body.scanner-window .workspace{display:block}
+body.scanner-window .healthbar{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+body.scanner-window .table-scroll{max-height:65vh;min-height:180px}
+body.scanner-window header{margin-bottom:10px}
+body.scanner-window h1{font-size:22px}
+@media(min-width:1121px) and (max-width:1649px){
+ body[data-layout="desk"] .workspace{grid-template-columns:minmax(390px,1fr) minmax(430px,1.3fr)}
+ body[data-layout="desk"] .plan-panel{grid-column:1/-1}
+}
+@media(min-width:1650px){
+ body[data-layout="desk"] .workspace{grid-template-columns:minmax(465px,1.15fr) minmax(440px,1.55fr) minmax(240px,.65fr)}
+}

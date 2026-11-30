@@ -123,6 +123,8 @@ class TapeTests(unittest.TestCase):
             stream.snapshot('APUS')
             self.put(1.1,4.11,symbol='APUS')
             latest=stream.snapshot('APUS')
+            stream.snapshot()
+            self.assertEqual(stream.selected,'APUS')
             self.assertEqual(latest['selected']['price'],4.11)
             self.assertEqual(latest['history'][-1][1],4.11)
             self.assertEqual(ranking.call_count,1)

@@ -632,7 +632,9 @@ class LiveTape:
             backoff=min(60,backoff*2)
 
     def snapshot(self, selected=None):
-        self.selected=selected
+        # A scanner-only window must not clear the desk's selected news ticker.
+        if selected:
+            self.selected=selected
         # Browser tabs request frames every 250ms. Share the fleet-wide
         # ranking across those readers, but read each selected tape right now.
         now=time.time()

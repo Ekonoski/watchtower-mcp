@@ -68,9 +68,18 @@ if(typeof document!=='undefined') (()=>{
     $('risk-size').textContent=g.error?'—':g.shares.toLocaleString();
     return g;
   }
-  const charts=window.createLinkedCharts(()=>user);
+  const discover=Discover.create({select,repaint:renderRows});
+  const charts=discover.popped ? null : window.createLinkedCharts(()=>user);
+  if(['all','up','down'].includes(discover.initialDirection))$('move-filter').value=discover.initialDirection;
+  if([...$('price-band').options].some(o=>o.value===discover.initialBand))$('price-band').value=discover.initialBand;
+  const tabs=[...document.querySelectorAll('[data-feed]')];
+  if(tabs.some(b=>b.dataset.feed===discover.initialView)){
+    feed=discover.initialView;tabs.forEach(b=>b.classList.toggle('on',b.dataset.feed===feed));
+  }
   function select(symbol){
-    if(!/^[A-Z0-9.\-]{1,16}$/.test(symbol)||symbol===selection)return;
+    if(!/^[A-Z0-9.\-]{1,16}$/.test(symbol))return;
+    if(discover.popped){selection=symbol;discover.send(symbol);renderRows();return;}
+    if(symbol===selection)return;
     selection=symbol;key='wt.paper-plan.v1:'+user+':'+symbol;loadPlan();
     $('focus-symbol').textContent=symbol;$('chart-link').href='https://www.tradingview.com/chart/?symbol='+encodeURIComponent(symbol);
     $('focus-price').textContent='—';$('focus-volume').textContent='—';$('focus-five').textContent='—';$('focus-stamp').textContent='—';$('volume-stamp').textContent='Timestamp unavailable';$('focus-change').textContent='Day change unavailable';$('focus-source').textContent='Waiting for selected data';
@@ -128,10 +137,10 @@ if(typeof document!=='undefined') (()=>{
     const started=performance.now();
     if(stream)stream.close();
     const params=new URLSearchParams({band:$('price-band').value,view:feed});
-    if(selection)params.set('symbol',selection);
+    if(selection && !discover.popped)params.set('symbol',selection);
     stream=new EventSource('/api/trading/stream?'+params);
     const currentStream=stream;
-    stream.onopen=()=>{streamOpenedAt=performance.now();charts.reconnect();};
+    stream.onopen=()=>{streamOpenedAt=performance.now();charts?.reconnect();};
     streamOpenedAt=started;
     stream.addEventListener('auth',()=>{stream.close();connectionLost=true;$('feed-state').textContent='Sign in required';$('feed-note').textContent='Open Account & research to sign in, then reload.';});
     stream.onmessage=event=>{
@@ -149,11 +158,11 @@ if(typeof document!=='undefined') (()=>{
       lastFrame=performance.now();connectionLost=false;
       if(frame.preview||frame.notice){$('preview-banner').hidden=false;$('preview-banner').textContent=frame.preview||frame.notice;}
       renderHealth();renderRows();renderFocus();
-      try{charts.observe(frame);}catch(err){
+      try{charts?.observe(frame);}catch(err){
         $('chart-status').textContent='Chart update unavailable';
         console.error('Linked chart update failed',err);
       }
-      if(!selection){const first=frame.scanner?.[$('price-band').value]?.leaders?.rows?.[0];if(first)select(first.ticker);}
+      if(!selection && !discover.popped){const first=frame.scanner?.[$('price-band').value]?.[feed]?.rows?.[0];if(first)select(first.ticker);}
       if(!document.hidden)requestAnimationFrame(()=>{
         if(document.hidden)return;
         const sample=frameTiming(measuredFrame,receivedWall,receivedMono,performance.now());
@@ -236,7 +245,10 @@ if(typeof document!=='undefined') (()=>{
     $('move-empty').hidden=rows.length>0;
     $('move-empty').querySelector('h3').textContent=query?'No match in this view':'No qualifying names';
     $('move-empty').querySelector('p').textContent='Select another view or price range. Enter a ticker to inspect it directly. Unknown history is not a zero reading.';
-    $('mover-body').innerHTML=rows.map(r=>{
+    discover.loadShort(rows,frame.preview || feed==='alerts');
+    const now=effectiveNow();
+    const body=$('mover-body');
+    rows.forEach((r,index)=>{
       const hasTape=dayRank&&n(r.tape_at)&&n(r.tape_price);
       const priceStamp=hasTape?r.tape_at:r.market_at;
       const age=n(priceStamp)?effectiveNow()-priceStamp:null,stale=age===null||age>15;
@@ -245,9 +257,34 @@ if(typeof document!=='undefined') (()=>{
       const oldPrice=['Minute snapshot','Second aggregate close'].includes(r.price_kind)?'<small>'+esc(r.price_kind)+'</small>':feed==='continuation'&&!r.continuation?.price_is_live?'<small>Historical / stale price</small>':'';
       const basis=dayRank&&oldPrice?`Rank ${price(r.price)} · ${et(r.market_at)} ET`:null;
       const detail=hasTape?'':oldPrice;
-      return `<tr class="${r.ticker===selection?'selected':''}"><td><button data-symbol="${esc(r.ticker)}">${esc(r.ticker)}</button><small>${feed==='alerts'?esc(r.label):basis|| (n(r.chg_pct)?pct(r.chg_pct)+' day':'Day change unavailable')}</small>${held}${continuation}</td><td>${price(hasTape?r.tape_price:r.price)}${detail}</td><td class="${color(r[field])}">${feed==='volume'?number(r.volume_5m?.volume):pct(r[field])}</td><td class="${stale?'amber':''}">${age===null?'No live print':age.toFixed(1)+'s'}${stale?'<small>Stale</small>':''}</td></tr>`;
-    }).join('');
-    $('mover-body').querySelectorAll('[data-symbol]').forEach(b=>b.onclick=()=>select(b.dataset.symbol));
+      const tr=body.rows[index]||body.insertRow();
+      tr.className=r.ticker===selection?'selected':'';
+      const cells=[
+        `<button data-symbol="${esc(r.ticker)}">${esc(r.ticker)}</button><small>${feed==='alerts'?esc(r.label):basis||(dayRank?'':n(r.chg_pct)?pct(r.chg_pct)+' day':'Day change unavailable')}</small>${held}${continuation}`,
+        price(hasTape?r.tape_price:r.price)+detail,
+        feed==='volume'?number(r.volume_5m?.volume):pct(r[field])
+      ];
+      const classes=['','',color(r[field])],titles=['','',''];
+      for(const col of discover.columns){
+        if(col==='age'){
+          cells.push(age===null?'—':age.toFixed(1)+'s'+(stale?'<small>Stale</small>':''));
+          classes.push(stale?'amber':'');titles.push(n(priceStamp)?et(priceStamp)+' ET':'Price timestamp unavailable');
+        }else{
+          const [value,stamp,title]=Discover.metric(col,feed==='alerts'?{...r,...r.reference_context}:r,frame.preview || feed==='alerts'?null:discover.shortFor(r.ticker),
+            frame.preview || feed==='alerts'?null:newsByTicker.get(r.ticker)?.[0],now);
+          cells.push(esc(value)+(stamp?'<small>'+esc(stamp)+'</small>':''));
+          classes.push(value==='—'?'missing':'');titles.push(title||'');
+        }
+      }
+      cells.forEach((html,i)=>{
+        const td=tr.cells[i]||tr.insertCell();
+        if(td.rendered!==html){td.innerHTML=html;td.rendered=html;}
+        if(td.className!==classes[i])td.className=classes[i];
+        if(td.title!==titles[i])td.title=titles[i];
+      });
+      while(tr.cells.length>cells.length)tr.deleteCell(-1);
+    });
+    while(body.rows.length>rows.length)body.deleteRow(-1);
     $('movers').querySelector('th:nth-child(3)').textContent=dayRank?'DAY %':feed==='volume'?'5M VOL':feed==='alerts'?'MOVE':'1 MIN';
     const rule=feed==='volume'?'Completed observed five-minute aggregate window; not RVOL.':dayRank?'Day rank and price band use the latest aggregate close, or the observed trade until a bar is available. Price and age show the newer observation.':feed==='fresh'?'At least +3% in an observed minute; prices ≤15s old.':feed==='focus'?'Retain for 5 minutes after last +10% day or +3%/minute qualification; newest arrivals first.':'5 / 10 minute threshold history; these are past alerts.';
     $('coverage-note').textContent=`${rows.length} shown · ${view?.omitted??frame.alerts_omitted??0} omitted by cap. ${rule} ${group?.warming??0} warming one-minute histories; ${group?.missing_day_reference??0} missing prior closes. Thresholds are research defaults, not entry signals.`;
@@ -259,6 +296,7 @@ if(typeof document!=='undefined') (()=>{
     if(feed==='continuation')$('coverage-note').textContent=`${rows.length} shown · ${view?.omitted??0} omitted. Last 5 cached market sessions: prior +10% runner and ≥$1m approximate turnover. Momentum: +3%/1m. Volume: ≥10k/1m, ≥25k/5m and ≥2× local 5m average pace; not historical RVOL. History ${view?.history_status?.state||'loading'}; ${view?.history_status?.sessions?.join(', ')||view?.history_status?.reason||'waiting'}. News and splits unverified; research observations, not entries.`;
   }
   function renderFocus(){
+    if(discover.popped)return;
     renderContext();
     const r=frame?.selected?.ticker===selection?frame.selected:null;
     if(!r){$('high-volume-context').textContent='Known high and five-minute volume unavailable';$('focus-source').textContent=selection?'No event received':'No selection';return;}
@@ -300,7 +338,7 @@ if(typeof document!=='undefined') (()=>{
   $('new-plan').onclick=()=>{locked=null;store();applyPlan();};
   $('export-plan').onclick=()=>{if(!locked)return;const url=URL.createObjectURL(new Blob([JSON.stringify(locked,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='watchtower-paper-plan-'+selection+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   $('export-timing').onclick=()=>{
-    const payload={exported_at:new Date().toISOString(),samples:timingSamples,omitted_samples:timingDropped,chart_updates:charts.exportTiming(),
+    const payload={exported_at:new Date().toISOString(),samples:timingSamples,omitted_samples:timingDropped,chart_updates:charts?.exportTiming() || {samples:[],omitted:0},
       note:'Last 1000 visible-tab frame samples. Wall-clock ages include clock offset; latest_event_age is the newest stream event, not all trades. Selected-event age includes inactivity. Monotonic callback time includes parsing and rendering work before requestAnimationFrame; it does not prove physical screen paint or Warrior parity.'};
     const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'})),a=document.createElement('a');
     a.href=url;a.download='watchtower-browser-timing.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -332,15 +370,19 @@ if(typeof document!=='undefined') (()=>{
     finally{$('export-history').disabled=false;}
   };
   function changeView(){
+    discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);
     if(!frame?.preview)connect();
     renderRows();
   }
-  $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};$('move-filter').onchange=renderRows;$('price-band').onchange=changeView;
+  $('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
+  $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};
+  $('move-filter').onchange=()=>{discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);renderRows();};
+  $('price-band').onchange=changeView;
   document.querySelectorAll('[data-feed]').forEach(b=>b.onclick=()=>{feed=b.dataset.feed;document.querySelectorAll('[data-feed]').forEach(x=>x.classList.toggle('on',x===b));changeView();});
   $('density').onclick=()=>{const compact=document.body.classList.toggle('compact');$('density').setAttribute('aria-pressed',String(compact));$('density').textContent=compact?'Comfortable view':'Compact view';};
   document.addEventListener('visibilitychange',()=>{tabVisible=!document.hidden;previousVisibleFrame=null;});
   setInterval(()=>{if(!tabVisible)return;$('clock').textContent=et(Date.now()/1000)+' ET';const elapsed=lastFrame?(performance.now()-lastFrame)/1000:null;$('frame-age').textContent=elapsed===null?'—':elapsed.toFixed(1)+'s ago';if(elapsed>3){$('feed-state').textContent='Browser stream interrupted';$('feed-state').className='amber';}else renderHealth();renderRows();renderFocus();},1000);
-  setInterval(loadContext,60000);
+  if(!discover.popped)setInterval(loadContext,60000);
   setInterval(recoverStalledStream,1000);
-  (async()=>{try{const r=await fetch('/api/me');if(!r.ok)throw Error('auth');const me=await r.json();user=me.username||'local';connect();loadContext();refreshMarketNews();}catch{$('feed-state').textContent='Sign in required';$('feed-note').textContent='Use Account & research to sign in, then reload this workspace.';}})();
+  (async()=>{try{const r=await fetch('/api/me');if(!r.ok)throw Error('auth');const me=await r.json();user=me.username||'local';connect();if(!discover.popped)loadContext();refreshMarketNews();}catch{$('feed-state').textContent='Sign in required';$('feed-note').textContent='Use Account & research to sign in, then reload this workspace.';}})();
 })();

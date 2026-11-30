@@ -201,6 +201,32 @@ def run_short_interest_update() -> dict:
         conn.close()
 
 
+def scanner_short_references(symbols):
+    """Read saved references in one batch, off the live stock stream."""
+    conn = _conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT names.symbol, s.short_interest, s.si_updated_at,
+                       v.as_of, v.short_vol, v.total_vol
+                FROM unnest(%s::text[]) AS names(symbol)
+                LEFT JOIN ticker_stats s ON s.ticker = names.symbol
+                LEFT JOIN LATERAL (
+                    SELECT as_of, short_vol, total_vol FROM short_volume_daily
+                    WHERE ticker = names.symbol ORDER BY as_of DESC LIMIT 1
+                ) v ON true
+            """, (symbols,))
+            return {symbol: {
+                'interest_shares': int(si) if si is not None else None,
+                'interest_checked': checked.isoformat() if checked else None,
+                'volume_date': day.isoformat() if day else None,
+                'short_volume': int(short) if short is not None else None,
+                'reported_volume': int(total) if total is not None else None,
+            } for symbol, si, checked, day, short, total in cur.fetchall()}
+    finally:
+        conn.close()
+
+
 def get_short_context(ticker: str) -> dict:
     """Squeeze dial for one name: today's short-volume ratio vs its own
     trailing range, SI% of float, days-to-cover, bounded 0-100 score."""

@@ -44,6 +44,19 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
                 with patch.object(api,'_is_authed',return_value=False):
                     self.assertIn('event: auth',await anext(iterator))
                 with self.assertRaises(StopAsyncIteration):await anext(iterator)
+    async def test_short_reference_route_authorizes_and_batches_valid_symbols(self):
+        route=self.registry.routes['/api/trading/short-references']
+        with patch('analysis.short_side.scanner_short_references',return_value={'APUS':{'interest_shares':0}}) as read:
+            with patch.object(api,'_is_authed',return_value=False):
+                self.assertEqual((await route(self.request(query=b'symbols=APUS'))).status_code,401)
+            with patch.object(api,'_is_authed',return_value=True):
+                for query in (b'',b'symbols=APUS,../',('symbols='+','.join('A'+str(i) for i in range(101))).encode()):
+                    self.assertEqual((await route(self.request(query=query))).status_code,400)
+                read.assert_not_called()
+                response=await route(self.request(query=b'symbols=APUS,APUS'))
+                self.assertEqual(json.loads(response.body)['APUS']['interest_shares'],0)
+                read.assert_called_once_with(['APUS'])
+
     async def test_assets_are_allowlisted(self):
         request=self.request();request.scope['path_params']={'asset':'../.env'}
         response=await self.registry.routes['/dashboard/trading-assets/{asset}'](request)

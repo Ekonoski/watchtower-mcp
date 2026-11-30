@@ -1874,11 +1874,27 @@ def register_routes(mcp) -> None:
     @mcp.custom_route("/dashboard/trading-assets/{asset}", methods=["GET"])
     async def trading_asset(request: Request):
         asset = request.path_params.get("asset")
-        if asset not in ("trading.css", "trading.js", "linked-charts.js", "chart-drawings.js",
+        if asset not in ("trading.css", "trading.js", "discover.js", "linked-charts.js", "chart-drawings.js",
                          "lightweight-charts.js", "lightweight-charts-LICENSE.txt"):
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(os.path.join(_STATIC_DIR, asset),
                             headers={"Cache-Control": "no-cache"})
+
+    @mcp.custom_route("/api/trading/short-references", methods=["GET"])
+    async def trading_short_references(request: Request):
+        if not _is_authed(request):
+            return _unauthorized()
+        import re
+        from analysis.short_side import scanner_short_references
+        symbols = list(dict.fromkeys(request.query_params.get("symbols", "").split(",")))
+        if len(symbols) > 100 or any(not re.fullmatch(r"[A-Z0-9.\-]{1,16}", s) for s in symbols):
+            return JSONResponse({"error": "Invalid ticker list"}, status_code=400)
+        try:
+            rows = await asyncio.to_thread(scanner_short_references, symbols)
+        except Exception:
+            log.exception("Saved scanner short references unavailable")
+            return JSONResponse({"error": "Short references unavailable"}, status_code=503)
+        return JSONResponse(rows, headers={"Cache-Control": "private, max-age=300"})
 
     @mcp.custom_route("/api/trading/chart-history", methods=["GET"])
     async def trading_chart_history(request: Request):

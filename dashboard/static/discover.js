@@ -1,0 +1,120 @@
+/* Scanner preferences and dated reference columns. The quote stream stays separate. */
+'use strict';
+const Discover = (() => {
+  const fields = {
+    age:'Price age', volume:'Day volume', float:'Free float', recent:'5m volume',
+    rvol:'5m RVOL', news:'News', interest:'Short interest', shortVol:'FINRA short vol %'
+  };
+  const defaults = ['age','volume','float'];
+  const formatNumber = new Intl.NumberFormat('en-US',{notation:'compact',maximumFractionDigits:2});
+  const dateET = new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York'});
+  const atET = new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const date = seconds => Number.isFinite(seconds) ? dateET.format(seconds*1000) : '';
+  const time = seconds => Number.isFinite(seconds) ? atET.format(seconds*1000)+' ET' : '';
+  const num = value => Number.isFinite(value) ? formatNumber.format(value) : '—';
+  function metric(column,row,short,story,now) {
+    const f=row.float_reference, v=row.volume_5m, r=row.rvol_5m;
+    switch(column) {
+      case 'volume': return [num(row.volume),Number.isFinite(row.volume)?time(row.volume_market_at):'','Cumulative shares in the provider feed'];
+      case 'float':
+        if (!f || !['available','review'].includes(f.status) || f.metric!=='free_float')
+          return ['—','',f?.reason || 'Dated free float unavailable'];
+        return [num(f.value), (f.status==='review'?'Review · ':'')+(f.effective_date_raw||date(f.effective_at)),
+          [f.source,f.reason,f.age_warning].filter(Boolean).join(' · ')];
+      case 'recent': return [num(v?.volume),time(v?.as_of),v?.status || 'Five-minute volume unavailable'];
+      case 'rvol': return [r?.status==='available' && Number.isFinite(r.ratio)?r.ratio.toFixed(2)+'×':'—',
+        time(r?.current?.as_of),r?.reason || 'Five-minute volume relative to the historical same-clock baseline'];
+      case 'interest': return [num(short?.interest_shares),Number.isFinite(short?.interest_shares)?'Report undated':'',
+        short?.error || ('Shares sold short. Settlement date unavailable. Last lookup: '+(short?.interest_checked||'unavailable'))];
+      case 'shortVol': return [short?.reported_volume>0 && Number.isFinite(short.short_volume)?
+        (100*short.short_volume/short.reported_volume).toFixed(1)+'%':'—',short?.volume_date || '',
+        short?.error || 'Short shares / total shares in the FINRA consolidated daily file'];
+      case 'news': return story && now-story.published_at<=86400 && story.published_at<=now?
+        ['Headline',time(story.published_at),story.headline]:['—','','No matched headline in the available feed'];
+    }
+  }
+  function create({select,repaint}) {
+    const $=id=>document.getElementById(id);
+    const params=new URLSearchParams(location.search), popped=params.get('panel')==='scanner';
+    const storageKey='wt.discover.v1.'+(popped?'scanner':'desk');
+    let prefs={};
+    try { prefs=JSON.parse(localStorage.getItem(storageKey))||{}; } catch {}
+    function message(text){$('window-status').hidden=!text;$('window-status').textContent=text;}
+    function save(){try{localStorage.setItem(storageKey,JSON.stringify(prefs));}catch{message('Preferences are available only in this window.');}}
+    let columns=Array.isArray(prefs.columns)?Object.keys(fields).filter(k=>prefs.columns.includes(k)):defaults.slice();
+    const options=$('column-options');
+    function applyColumns(){
+      for(const [key,label] of Object.entries(fields)){
+        let box=options.querySelector('input[value="'+key+'"]');
+        if(!box){
+          const item=document.createElement('label');box=document.createElement('input');
+          box.type='checkbox';box.value=key;item.append(box,' '+label);options.append(item);
+        }
+        box.checked=columns.includes(key);
+      }
+      const header=$('movers').tHead.rows[0];
+      while(header.cells.length>3)header.deleteCell(-1);
+      for(const key of columns){
+        const th=document.createElement('th');th.scope='col';th.textContent=fields[key];header.append(th);
+      }
+    }
+    function setColumns(keys){columns=keys;prefs.columns=keys;save();applyColumns();repaint();}
+    options.onchange=()=>setColumns([...options.querySelectorAll('input:checked')].map(el=>el.value));
+    $('reset-columns').onclick=()=>setColumns(defaults.slice());
+    applyColumns();
+    const layout=$('desk-layout');
+    layout.value=['desk','scan','chart'].includes(prefs.layout)?prefs.layout:'desk';
+    document.body.dataset.layout=layout.value;
+    layout.onchange=()=>{prefs.layout=layout.value;document.body.dataset.layout=layout.value;save();};
+    if(popped){
+      document.body.classList.add('scanner-window');document.title='Watchtower | Discover';
+      message(window.opener?'Ticker clicks update your linked trading desk.':'Standalone scanner · open a window from your desk to link charts.');
+    }
+    $('open-scanner').onclick=()=>{
+      const url=new URL(location.href);
+      url.searchParams.set('panel','scanner');
+      url.searchParams.set('band',$('price-band').value);
+      url.searchParams.set('view',document.querySelector('[data-feed].on').dataset.feed);
+      const win=window.open(url,'_blank','popup,width=980,height=760,resizable=yes,scrollbars=yes');
+      if(!win)message('Allow pop-ups for Watchtower to open a scanner window.');
+    };
+    window.addEventListener('message',e=>{
+      if(!popped && e.origin===location.origin && e.source?.opener===window && e.data?.type==='wt-select-ticker'
+         && typeof e.data.symbol==='string' && /^[A-Z0-9.\-]{1,16}$/.test(e.data.symbol))select(e.data.symbol);
+    });
+    function send(symbol){
+      if(window.opener && !window.opener.closed){window.opener.postMessage({type:'wt-select-ticker',symbol},location.origin);message(symbol+' selected on your linked desk.');}
+      else message('Linked desk unavailable. Open a new scanner window from your trading desk to reconnect.');
+    }
+    const shortCache=new Map();let inFlight=false,retryAfter=0;
+    async function loadShort(rows,preview){
+      if(preview || inFlight || Date.now()<retryAfter || !columns.some(k=>k==='interest'||k==='shortVol'))return;
+      const now=Date.now();
+      const symbols=[...new Set(rows.map(r=>r.ticker))].filter(s=>!shortCache.has(s)||shortCache.get(s).until<=now).slice(0,100);
+      if(!symbols.length)return;
+      inFlight=true;
+      try{
+        const res=await fetch('/api/trading/short-references?'+new URLSearchParams({symbols:symbols.join(',')}));
+        if(!res.ok)throw Error('Short reference lookup unavailable (HTTP '+res.status+')');
+        const data=await res.json();
+        for(const s of symbols)shortCache.set(s,{value:data[s],until:now+300000});
+      }catch(err){
+        retryAfter=now+30000;
+        for(const s of symbols)shortCache.set(s,{value:{error:err.message},until:retryAfter});
+      }finally{inFlight=false;}
+    }
+    function rememberFilters(view,band,direction){
+      Object.assign(prefs,{view,band,direction});save();
+      if(popped){
+        const url=new URL(location.href);
+        url.searchParams.set('view',view);url.searchParams.set('band',band);
+        history.replaceState(null,'',url);
+      }
+    }
+    return {popped,send,loadShort,rememberFilters,shortFor:s=>shortCache.get(s)?.value,get columns(){return columns;},
+      initialView:(popped && params.get('view'))||prefs.view,initialBand:(popped && params.get('band'))||prefs.band,
+      initialDirection:prefs.direction};
+  }
+  return {create,metric};
+})();
+if(typeof module!=='undefined')module.exports=Discover;
