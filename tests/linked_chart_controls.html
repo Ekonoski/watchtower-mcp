@@ -189,6 +189,18 @@
     host.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}));
     assert(records().length===1&&records()[0].id===originals[1].id,'Keyboard deleted wrong drawing');
     const toolbox=first.querySelector('.drawing-toolbox'),lock=toolbox.querySelector('[data-mode="drawLocked"]');
+    for(const section of sections){
+      const groups=[...section.querySelectorAll('.drawing-category')];
+      assert(groups.length===5 && groups[0].open,'Missing initially expanded line category');
+      assert(groups[0].querySelector('summary').textContent==='Lines, rays & levels','Lines not first');
+      const names=[...section.querySelectorAll('.drawing-category button')].map(b=>b.textContent).sort();
+      assert(JSON.stringify(names)===JSON.stringify(Object.values(drawingTools).map(t=>t.name).sort()),'Missing or duplicated categorized tool');
+    }
+    toolbox.querySelector('summary').click();
+    const lines=toolbox.querySelector('.drawing-category');
+    [...lines.querySelectorAll('button')].find(b=>b.textContent==='Horizontal ray').click();
+    assert(!toolbox.open && firstTool.value==='horizontalRay' && draw.getAttribute('aria-pressed')==='true','Category did not arm the chosen ray');
+    draw.click();
     lock.click();assert(sections.every(s=>s.querySelector('button[title^="Undo"]').disabled),'Lock failed across panes');
     lock.click();
     for(const [kind,ys] of Object.entries({fib:[40,80],measure:[40,80],long:[60,75,40],short:[60,40,85],abcd:[40,60,45,75],upArrow:[60],downArrow:[65]})){

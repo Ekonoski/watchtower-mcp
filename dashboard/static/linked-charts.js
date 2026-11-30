@@ -104,6 +104,12 @@ function studyPoints(state,time){
 }
 if(typeof module!=='undefined') module.exports={groupBars,ChartBook,bucketOf,studyStep,studyPoints,sessionVwap,vwapByInterval};
 const chartIntervals=new Map([[10,'10s'],[30,'30s'],[60,'1m'],[120,'2m'],[300,'5m'],[900,'15m'],[1800,'30m'],[3600,'1h'],[86400,'1D']]);
+const drawingCategories=[
+  ['Lines, rays & levels',['trend','ray','horizontal','horizontalRay','extended','vertical','support','resistance']],
+  ['Fibonacci & patterns',['fib','abcd']],
+  ['Risk & measurement',['long','short','measure']],
+  ['Annotations',['brush','text','upArrow','downArrow']]
+];
 function chartTime(value,interval,axis){
   if(interval!==86400)return clockOf(value).slice(0,axis && interval>=60?5:8);
   return typeof value==='number'?new Date(value*1000).toISOString().slice(0,10):chartAnchor(value,0)?.time||'';
@@ -252,14 +258,24 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     p.drawings=installTrendlines(p,{draw,tools,undo,remove,hint},shapesFor,writeShape,sourceTimes,selection);
     const toolbox=document.createElement('details'),toggle=document.createElement('summary'),palette=document.createElement('div');
     toolbox.className='drawing-toolbox';toggle.textContent='Toolbox';palette.className='drawing-palette';
-    for(const [id,tool] of Object.entries(drawingTools)){
-      const b=document.createElement('button');b.type='button';b.textContent=tool.name;
-      b.onclick=()=>{if(!p.drawLocked){tools.value=id;tools.onchange();toolbox.open=false;}};
-      palette.append(b);
+    function addCategory(name,open=false){
+      const group=document.createElement('details'),label=document.createElement('summary'),items=document.createElement('div');
+      group.className='drawing-category';group.open=open;label.textContent=name;
+      items.className='drawing-items';group.append(label,items);palette.append(group);
+      return items;
     }
+    for(const [name,ids] of drawingCategories){
+      const items=addCategory(name,ids.includes('trend'));
+      for(const id of ids){
+        const b=document.createElement('button');b.type='button';b.textContent=drawingTools[id].name;
+        b.onclick=()=>{if(!p.drawLocked){tools.value=id;tools.onchange();toolbox.open=false;}};
+        items.append(b);
+      }
+    }
+    const options=addCategory('Drawing controls');
     for(const [key,label] of [['magnet','Snap to OHLC'],['drawLocked','Lock drawings']]){
       const wrap=document.createElement('label'),check=document.createElement('input');
-      check.type='checkbox';check.dataset.mode=key;wrap.append(check,' '+label);palette.append(wrap);
+      check.type='checkbox';check.dataset.mode=key;wrap.append(check,' '+label);options.append(wrap);
       check.onchange=()=>{save(key,check.checked);panes.forEach(applyDrawingModes);};
     }
     toolbox.append(toggle,palette);heading.append(toolbox);p.palette=palette;tools.hidden=true;

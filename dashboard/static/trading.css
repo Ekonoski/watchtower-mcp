@@ -101,7 +101,10 @@ body.scanner-window h1{font-size:22px}
 .vwap-status[hidden]{display:none}
 .linked-heading{position:relative}
 .drawing-toolbox summary{cursor:pointer;color:var(--accent);font-size:11px}
-.drawing-palette{z-index:8;position:absolute;top:100%;left:0;width:min(230px,95%);max-height:270px;overflow:auto;display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:7px;box-shadow:0 6px 20px #0008}
+.drawing-palette{z-index:8;position:absolute;top:100%;left:0;width:min(242px,95%);max-height:min(340px,55vh);overflow:auto;padding:4px 8px;background:var(--panel);border:1px solid var(--line);border-radius:7px;box-shadow:0 6px 20px #0008}
+.drawing-category+.drawing-category{border-top:1px solid var(--line)}
+.drawing-category>summary{padding:6px 2px;color:var(--text);font-weight:600}
+.drawing-items{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding-bottom:6px}
 .linked-grid .study-legend:empty{display:none}
 .drawing-palette button{font-size:11px;padding:4px 5px;text-align:left}
 .drawing-palette label{grid-column:1/-1}
