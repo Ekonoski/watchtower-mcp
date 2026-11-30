@@ -13,7 +13,6 @@ function chartAnchor(time, price) {
   return Number.isFinite(price)?{time,price}:null;
 }
 function asSeconds(t){return typeof t==='number'?t:Date.parse(chartAnchor(t,0).time)/1000;}
-function isSharedLevel(kind){return kind==='horizontalRay'||Boolean(drawingTools[kind].level);}
 // Daily bars use exchange dates. Intraday bars use Unix time, including premarket.
 function intradayTime(t){
   if(typeof t==='number')return t;
@@ -86,8 +85,8 @@ function distanceToSegment(q,[a,b]){
   return Math.hypot(q.x-a.x-t*dx,q.y-a.y-t*dy);
 }
 
-function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes){
-  const {chart,candle,host}=p, {draw,tools,undo,hint}=buttons;
+function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes,selection){
+  const {chart,candle,host}=p, {draw,tools,undo,remove,hint}=buttons;
   const {anchorAt,xFor,logicalX}=drawingCoordinates(p);
   let kind='horizontal',armed=false,start=null,cursor=null,shapes=[],drag=null,repaint=()=>{};
   const priceY=a=>candle.priceToCoordinate(a.price);
@@ -136,14 +135,17 @@ function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes){
   }
   function paint(ctx,s,w,h,preview){
     const lines=segments(s,w,h);
+    const selected=Boolean(s.id && selection.id===s.id);
+    ctx.lineWidth=selected?3:1.7;
     ctx.strokeStyle=ctx.fillStyle=drawingTools[s.kind].color||'#ffcc69';
+    if(selected)ctx.strokeStyle=ctx.fillStyle='#e8f6ff';
     ctx.setLineDash(preview||s.kind==='horizontalRay'?[4,3]:[]);
     if(lines.length){
       ctx.beginPath();
       for(const [from,to] of lines){ctx.moveTo(from.x,from.y);ctx.lineTo(to.x,to.y);}
       ctx.stroke();
       const [a]=lines[0];
-      if(isSharedLevel(s.kind) && a.y>=0 && a.y<=h){
+      if(drawingTools[s.kind].level && a.y>=0 && a.y<=h){
         const price=s.anchors[0].price;
         ctx.font='10px sans-serif';
         const tool=drawingTools[s.kind];
@@ -172,7 +174,8 @@ function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes){
     draw.setAttribute('aria-pressed',String(armed));draw.textContent=armed?'Cancel':'Draw';
     draw.title=armed?'Cancel this drawing':'Draw '+drawingTools[kind].name.toLowerCase();
     host.classList.toggle('drawing-line',armed);
-    undo.disabled=!shapes.length;
+    undo.disabled=!selection.canUndo();
+    remove.disabled=!selection.id;
     const instruction=kind==='horizontalRay'?'Click where the ray starts · extends right on all panes':drawingTools[kind].level?'Click a price for a full-width level on all panes':drawingTools[kind].points===1?'Click to place '+drawingTools[kind].name.toLowerCase():start?'Click the second point':'Click the first point';
     hint.textContent=armed?instruction+' · Esc cancels':'';
     repaint();
@@ -182,12 +185,17 @@ function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes){
     armed=false;start=null;cursor=null;drag=null;ui();
   }
   function reload(){shapes=readShapes();cancel();}
-  function arm(){cancel();armed=true;host.focus({preventScroll:true});ui();}
+  function arm(){selection.set(null);cancel();armed=true;host.focus({preventScroll:true});ui();}
   for(const [id,tool] of Object.entries(drawingTools))tools.add(new Option(tool.name,id));
   tools.value=kind;draw.title='Draw horizontal line';
   tools.onchange=()=>{if(drawingTools[tools.value]){kind=tools.value;arm();}};
   draw.onclick=()=>{if(armed)cancel();else arm();};
-  undo.onclick=()=>{if(shapes.length)writeShape(shapes.at(-1).id,null);};
+  undo.onclick=selection.undo;
+  remove.onclick=()=>{if(selection.id)writeShape(selection.id,null);};
+  host.addEventListener('keydown',e=>{
+    if(e.key==='Escape')selection.set(null);
+    if(e.key==='Delete' && selection.id && !e.repeat){e.preventDefault();remove.click();}
+  });
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&(armed||drag))cancel();});
   function eventAnchor(e){
     if(!e.point)return null;
@@ -206,27 +214,40 @@ function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes){
 
   function local(e){const r=host.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
   function hit(q){
-    const {width,height}=plot();if(q.x<0||q.y<0||q.x>width||q.y>height)return null;
+    const hits=[],{width,height}=plot();if(q.x<0||q.y<0||q.x>width||q.y>height)return hits;
     for(const s of shapes.slice().reverse()){
+      let best=Infinity,index=-1;
       if(!drawingTools[s.kind].level){
         for(let i=0;i<s.anchors.length;i++){
-          const a=point(s.anchors[i]);if(a&&Math.hypot(a.x-q.x,a.y-q.y)<=8)return {s,index:i};
+          const a=point(s.anchors[i]);if(!a)continue;
+          const d=Math.hypot(a.x-q.x,a.y-q.y);
+          if(d<=8 && d<best){best=d;index=i;}
         }
       }
-      if(segments(s,width,height).some(seg=>distanceToSegment(q,seg)<=5))return {s,index:-1};
+      for(const seg of segments(s,width,height)){
+        const d=distanceToSegment(q,seg);if(d<=5)best=Math.min(best,d);
+      }
+      if(Number.isFinite(best))hits.push({s,index,distance:best});
     }
-    return null;
+    return hits.sort((a,b)=>a.distance-b.distance);
   }
   host.addEventListener('pointerdown',e=>{
     if(armed||e.button!==0||!e.isPrimary)return;
-    const at=local(e),found=hit(at);if(!found)return;
-    drag={id:found.s.id,original:found.s,preview:found.s,index:found.index,at,pointer:e.pointerId};
+    const at=local(e),hits=hit(at);
+    if(!hits.length){selection.set(null);return;}
+    const overlapping=hits.filter(h=>h.distance<=hits[0].distance+1);
+    const current=overlapping.findIndex(h=>h.s.id===selection.id);
+    const found=overlapping[Math.max(0,current)];
+    const clickId=overlapping[(current+1)%overlapping.length].s.id;
+    selection.set(found.s.id);host.focus({preventScroll:true});
+    drag={id:found.s.id,original:found.s,preview:found.s,index:found.index,at,pointer:e.pointerId,clickId};
     e.preventDefault();e.stopImmediatePropagation();host.setPointerCapture(e.pointerId);
   },true);
   host.addEventListener('pointermove',e=>{
     if(!drag||drag.pointer!==e.pointerId)return;
     e.preventDefault();e.stopImmediatePropagation();
     const q=local(e), {original,index,at}=drag;
+    if(drag.preview===original && Math.hypot(q.x-at.x,q.y-at.y)<3)return;
     const anchors=original.anchors.map((a,i)=>{
       if(index>=0 && i!==index)return a;
       if(drawingTools[original.kind].level || q.x===at.x){
@@ -241,10 +262,12 @@ function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes){
   host.addEventListener('pointerup',e=>{
     if(!drag||drag.pointer!==e.pointerId)return;
     e.preventDefault();e.stopImmediatePropagation();
-    const {id,preview}=drag;cancel();writeShape(id,preview);
+    const {id,preview,original,clickId}=drag;cancel();
+    if(preview===original)selection.set(clickId);
+    else writeShape(id,preview);
   },true);
   host.addEventListener('lostpointercapture',()=>{if(drag)cancel();});
   host.addEventListener('pointercancel',()=>{if(drag)cancel();});
-  return {reload,cancel,invalidate:()=>repaint()};
+  return {reload,cancel,updateControls:ui,invalidate:()=>repaint()};
 }
 if(typeof module!=='undefined')module.exports={chartAnchor,clippedSegment,drawingCoordinates};
