@@ -1978,6 +1978,8 @@ def register_routes(mcp) -> None:
                     group = payload["scanner"][band]
                     payload["scanner"] = {band: {k: v for k, v in group.items()
                                                   if k in (view, "warming", "missing_day_reference")}}
+                    if view == "fresh":
+                        payload["scanner"][band]["recent_movers"] = live_tape.book.focus.recent_movers(band, payload["sent_at"])
                     payload.pop("rows", None)
                     if view != "alerts":
                         payload.pop("alerts", None)

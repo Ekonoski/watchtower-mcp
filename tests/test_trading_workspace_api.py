@@ -70,7 +70,9 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
                     response=await self.route(request)
                     payload=json.loads((await anext(response.body_iterator)).split('data: ')[1])
                     self.assertEqual(set(payload['scanner']),{band})
-                    self.assertEqual(set(payload['scanner'][band]),{view,'warming','missing_day_reference'})
+                    expected={view,'warming','missing_day_reference'}
+                    if view=='fresh':expected.add('recent_movers')
+                    self.assertEqual(set(payload['scanner'][band]),expected)
                     self.assertIn('recording',payload)
                     self.assertNotIn('alerts',payload)
                     await response.body_iterator.aclose()

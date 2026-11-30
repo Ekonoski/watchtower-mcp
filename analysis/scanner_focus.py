@@ -5,30 +5,49 @@ No news, float, or historical RVOL is inferred from price movement.
 """
 
 PRICE_BANDS = {'preferred': (3, 8), 'broader': (3, 20), 'one_to_twenty': (1, 20), 'all': (0, float('inf'))}
+MOVING_NOW_MIN_PCT = 3
+MOVING_NOW_MAX_AGE = 15
 
 
 class ScannerFocus:
     def __init__(self, hold_seconds=300):
         self.hold_seconds = hold_seconds
         self.attention = {}
+        self.recent_by_band = {band: {} for band in PRICE_BANDS}
         self.company_symbols = set()
         self.company_catalog = {'status':'loading'}
 
-    def reset(self):
+    def reset(self, new_session=False):
         self.attention.clear()
+        if new_session:
+            for hits in self.recent_by_band.values():
+                hits.clear()
 
-    def observe(self, row):
+    def observe(self, row, received_at=None):
         change, move = row.get('chg_pct'), row.get('move_1m')
         reasons = []
         if change is not None and change >= 10:
             reasons.append('day gain at least 10%')
-        if move is not None and move >= 3:
+        if move is not None and move >= MOVING_NOW_MIN_PCT:
             reasons.append('one-minute rise at least 3%')
+            stamp = row['market_at']
+            if received_at is None or received_at - stamp <= MOVING_NOW_MAX_AGE:
+                hit = {key: row[key] for key in ('ticker', 'market_at', 'price', 'move_1m')}
+                for band, (low, high) in PRICE_BANDS.items():
+                    if low <= row['price'] <= high:
+                        self.recent_by_band[band][row['ticker']] = hit
         if reasons:
             ticker, stamp = row['ticker'], row['market_at']
             old = self.attention.get(ticker)
             first = old['first_seen'] if old and stamp-old['last_qualified'] <= self.hold_seconds else stamp
             self.attention[ticker] = dict(first_seen=first, last_qualified=stamp, reasons=reasons)
+
+    def recent_movers(self, band, now):
+        # A disconnect clears rolling returns. Already observed hits still expire on their original clock.
+        hits = self.recent_by_band[band]
+        for ticker in [ticker for ticker, hit in hits.items() if now - hit['market_at'] >= self.hold_seconds]:
+            del hits[ticker]
+        return [hit for hit in hits.values() if hit['market_at'] <= now]
 
     def views(self, rows, now, limit=100, day_rows=None):
         self.attention = {t: a for t, a in self.attention.items()
@@ -36,12 +55,12 @@ class ScannerFocus:
         result = {}
         for band, (low, high) in PRICE_BANDS.items():
             eligible = [r for r in rows if low <= r['price'] <= high]
-            active = [r for r in eligible if 0 <= now-r['market_at'] <= 15]
+            active = [r for r in eligible if 0 <= now-r['market_at'] <= MOVING_NOW_MAX_AGE]
             day_pool = rows if day_rows is None else day_rows
             leaders = sorted((r for r in day_pool if low <= r['price'] <= high and r['market_at'] <= now
                               and r.get('chg_pct') is not None and r['chg_pct'] > 0),
                              key=lambda r: (-r['chg_pct'], r['ticker']))
-            fresh = sorted((r for r in active if r.get('move_1m') is not None and r['move_1m'] >= 3),
+            fresh = sorted((r for r in active if r.get('move_1m') is not None and r['move_1m'] >= MOVING_NOW_MIN_PCT),
                            key=lambda r: (-r['move_1m'], r['ticker']))
             volume = sorted((r for r in active if (r.get('volume_5m') or {}).get('volume') is not None
                              and 0 <= now-r['volume_5m']['as_of'] <= 15),

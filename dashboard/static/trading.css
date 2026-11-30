@@ -48,6 +48,23 @@ body.scanner-window .healthbar{grid-template-columns:repeat(auto-fit,minmax(160p
 body.scanner-window .table-scroll{max-height:65vh;min-height:180px}
 body.scanner-window header{margin-bottom:10px}
 body.scanner-window h1{font-size:22px}
+.movers-panel.with-recent > .table-scroll{height:clamp(145px,24vh,240px);min-height:0;max-height:none;scrollbar-gutter:stable}
+.with-recent #move-empty{padding:12px}
+#recent-movers{border-top:1px solid var(--line)}
+.recent-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:12px 14px 6px}
+.recent-heading h3{margin:0;font-size:15px}
+.recent-heading small,#recent-empty{color:var(--muted);font-size:11px}
+#recent-empty{margin:12px 14px}
+.recent-scroll{max-height:42vh;overflow:auto;scrollbar-gutter:stable;overflow-anchor:none}
+.recent-scroll table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0}
+.recent-scroll th,.recent-scroll td{text-align:left;padding:6px 8px}
+.recent-scroll th:first-child{width:74px}
+.recent-scroll th:nth-child(2){width:134px}
+#recent-body tr{height:70px}
+#recent-body tr:not([data-ticker]){visibility:hidden}
+#recent-body td:last-child{white-space:normal;font-family:inherit}
+.recent-headline{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:12px;line-height:16px}
+#recent-body small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(min-width:1121px) and (max-width:1649px){
  body[data-layout="desk"] .workspace{grid-template-columns:minmax(390px,1fr) minmax(430px,1.3fr)}
  body[data-layout="desk"] .plan-panel{grid-column:1/-1}
