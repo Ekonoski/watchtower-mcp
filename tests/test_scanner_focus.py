@@ -8,6 +8,14 @@ def row(ticker='OLD', stamp=1000, price=5, change=15, move=4):
 
 
 class FocusTests(unittest.TestCase):
+    def test_one_to_twenty_includes_endpoints_before_ranking(self):
+        rows = [row(str(p), price=p, change=gain, move=gain) for p, gain in
+                [(0.99, 90), (1, 30), (2.99, 20), (20, 10), (20.01, 80)]]
+        bands = ScannerFocus().views(rows, 1000, limit=3)
+        for view in ('leaders', 'fresh'):
+            self.assertEqual([r['price'] for r in bands['one_to_twenty'][view]['rows']], [1, 2.99, 20])
+            self.assertEqual([r['price'] for r in bands['broader'][view]['rows']], [20])
+
     def test_company_leaders_filter_before_limit_and_keep_broad_view(self):
         focus=ScannerFocus()
         focus.company_symbols={'FGI'}

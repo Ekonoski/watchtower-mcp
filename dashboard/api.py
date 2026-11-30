@@ -1953,11 +1953,12 @@ def register_routes(mcp) -> None:
         import json
         import re
         from analysis.live_tape import live_tape
+        from analysis.scanner_focus import PRICE_BANDS
         symbol = (request.query_params.get("symbol") or "").upper()
         band = request.query_params.get("band")
         view = request.query_params.get("view")
         scoped = band is not None or view is not None
-        if scoped and (band not in ("preferred", "broader", "all") or
+        if scoped and (band not in PRICE_BANDS or
                        view not in ("leaders", "companies", "fresh", "focus", "volume", "continuation", "alerts")):
             return JSONResponse({"error": "invalid scanner view"}, status_code=400)
         if symbol and not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol):

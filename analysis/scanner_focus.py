@@ -4,7 +4,7 @@ Thresholds are descriptive defaults, not Warrior rules or validated trades.
 No news, float, or historical RVOL is inferred from price movement.
 """
 
-PRICE_BANDS = {'preferred': (3, 8), 'broader': (3, 20), 'all': (0, float('inf'))}
+PRICE_BANDS = {'preferred': (3, 8), 'broader': (3, 20), 'one_to_twenty': (1, 20), 'all': (0, float('inf'))}
 
 
 class ScannerFocus:
