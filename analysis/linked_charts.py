@@ -20,7 +20,7 @@ def _history(symbol, day, period, cutoff):
         start = day - timedelta(days=30)
         end = day - timedelta(days=1)
     else:
-        span = "10/second"
+        span = "1/minute" if period == "vwap" else "10/second"
         start = int(datetime.combine(day, datetime.min.time(), ET).replace(hour=4).timestamp()) * 1000
         end = cutoff * 1000 - 1
         if end < start:
@@ -37,9 +37,12 @@ def _history(symbol, day, period, cutoff):
             stamp = datetime.fromtimestamp(ts, ET)
             if not start <= stamp.date() <= end or not 4 <= stamp.hour < 20:
                 continue
-        elif r["t"] < start or ts + 10 > cutoff:
+        elif r["t"] < start or ts + (60 if period == "vwap" else 10) > cutoff:
             continue
-        result.append([ts, r["o"], r["h"], r["l"], r["c"], r["v"]])
+        bar = [ts, r["o"], r["h"], r["l"], r["c"], r["v"]]
+        if period == "vwap" and r.get("vw") is not None:
+            bar.append(r["vw"])
+        result.append(bar)
     return result
 
 
@@ -47,14 +50,17 @@ slots = asyncio.Semaphore(4)
 
 
 async def chart_history(symbol, period, now=None):
-    if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol) or period not in ("intraday", "daily", "prior5m"):
+    if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol) or period not in ("intraday", "daily", "prior5m","vwap"):
         raise ValueError("Invalid symbol or period")
     now = now or datetime.now(ET)
     day = now.date()
     # Finish on a ten-second boundary. Reuse the current half-minute snapshot.
     cutoff = min((int(now.timestamp()) - 60) // 30 * 30, int(now.replace(hour=20, minute=0, second=0, microsecond=0).timestamp()))
+    if period == "vwap":
+        cutoff = min((int(now.timestamp()) - 5) // 60 * 60, int(now.replace(hour=20, minute=0, second=0, microsecond=0).timestamp()))
+    session_cutoff = cutoff if period in ("intraday", "vwap") else 0
     async with slots:
-        bars = await asyncio.to_thread(_history, symbol, day, period, cutoff if period == "intraday" else 0)
+        bars = await asyncio.to_thread(_history, symbol, day, period, session_cutoff)
     return {"symbol": symbol, "session": day.isoformat(), "period": period, "bars": bars,
-            "cutoff": cutoff if period == "intraday" else None}
+            "cutoff": session_cutoff or None}
 

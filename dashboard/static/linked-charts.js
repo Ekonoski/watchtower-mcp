@@ -62,6 +62,30 @@ class ChartBook {
   }
 }
 
+// Each provider VWAP represents the eligible shares in exactly one completed bar.
+// A missing positive-volume input breaks the cumulative series from that point on.
+function sessionVwap(rows){
+  let shares=0,notional=0;
+  const points=[];
+  for(const [time,,,,,volume,vw] of rows){
+    if(volume===0)continue;
+    if(!Number.isFinite(vw)||vw<=0||!Number.isFinite(volume)||volume<0)break;
+    shares+=volume;notional+=volume*vw;
+    points.push({time,value:notional/shares});
+  }
+  return points;
+}
+function vwapByInterval(points,interval,times){
+  const data=[];let i=0;
+  if(!points.length)return data;
+  for(const time of times){
+    if(time>=points.at(-1).time+60)break;
+    while(i<points.length && points[i].time+60<=time+interval)i++;
+    if(i)data.push({time,value:points[i-1].value});
+  }
+  return data;
+}
+
 // Advance from the last completed candle. Intrabar revisions replace the current state.
 function studyStep(previous,close){
   const ema=(value,last,period)=>last==null?value:last+2/(period+1)*(value-last);
@@ -78,7 +102,7 @@ function studyPoints(state,time){
   if(histogram.value!==undefined)histogram.color=histogram.value>=0?'#28d893':'#ff5967';
   return [point(8,state.fast),point(21,state.slow),histogram,point(26,state.macd),point(34,state.signal)];
 }
-if(typeof module!=='undefined') module.exports={groupBars,ChartBook,bucketOf,studyStep,studyPoints};
+if(typeof module!=='undefined') module.exports={groupBars,ChartBook,bucketOf,studyStep,studyPoints,sessionVwap,vwapByInterval};
 const chartIntervals=new Map([[10,'10s'],[30,'30s'],[60,'1m'],[120,'2m'],[300,'5m'],[900,'15m'],[1800,'30m'],[3600,'1h'],[86400,'1D']]);
 function chartTime(value,interval,axis){
   if(interval!==86400)return clockOf(value).slice(0,axis && interval>=60?5:8);
@@ -119,7 +143,8 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
   function shapesFor(){
     const saved=read(drawingTag(),null);
     if(Array.isArray(saved))return saved.filter(s=>s && Object.hasOwn(drawingTools,s.kind) &&
-      chartIntervals.has(s.interval) && s.anchors?.length===drawingTools[s.kind].points &&
+      chartIntervals.has(s.interval) && Array.isArray(s.anchors) &&
+      (drawingTools[s.kind].freehand?s.anchors.length>=2:s.anchors.length===drawingTools[s.kind].points) &&
       s.anchors.every(a=>a&&chartAnchor(a.time,a.price)));
     // Import the old per-interval format when a ticker first uses the new toolbar.
     const imported=[];
@@ -213,19 +238,151 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     const studies=[line('#55d8ff',0),line('#ffd06e',0),
       chart.addSeries(LightweightCharts.HistogramSeries,{...studyStyle,priceFormat:{type:'price',precision:4,minMove:.0001}},1),
       line('#55d8ff',1),line('#ffd06e',1)];
+    const vwap=line('#f2a4ff',0),closeLine=line('#69dcff',0);
+    closeLine.applyOptions({visible:false});
     chart.panes()[0].setStretchFactor(3.5);
-    const p={interval,chart,candle,volume,studies,title,tf,host,box,expand,last:null,times:[]};
+    const p={interval,chart,candle,volume,studies,vwap,closeLine,title,tf,host,box,expand,last:null,times:[]};
+    const settings=document.createElement('button');
+    settings.type='button';settings.className='quiet';settings.textContent='Indicators & style';
+    heading.append(settings);
+    settings.onclick=()=>openChartSettings(p);
+    p.vwapStatus=document.createElement('small');p.vwapStatus.className='vwap-status';p.vwapStatus.hidden=true;
+    box.append(p.vwapStatus);
     expand.setAttribute('aria-label','Expand '+chartIntervals.get(interval)+' chart');
     p.drawings=installTrendlines(p,{draw,tools,undo,remove,hint},shapesFor,writeShape,sourceTimes,selection);
+    const toolbox=document.createElement('details'),toggle=document.createElement('summary'),palette=document.createElement('div');
+    toolbox.className='drawing-toolbox';toggle.textContent='Toolbox';palette.className='drawing-palette';
+    for(const [id,tool] of Object.entries(drawingTools)){
+      const b=document.createElement('button');b.type='button';b.textContent=tool.name;
+      b.onclick=()=>{if(!p.drawLocked){tools.value=id;tools.onchange();toolbox.open=false;}};
+      palette.append(b);
+    }
+    for(const [key,label] of [['magnet','Snap to OHLC'],['drawLocked','Lock drawings']]){
+      const wrap=document.createElement('label'),check=document.createElement('input');
+      check.type='checkbox';check.dataset.mode=key;wrap.append(check,' '+label);palette.append(wrap);
+      check.onchange=()=>{save(key,check.checked);panes.forEach(applyDrawingModes);};
+    }
+    toolbox.append(toggle,palette);heading.append(toolbox);p.palette=palette;tools.hidden=true;
+    p.legend=document.createElement('div');p.legend.className='study-legend';box.insertBefore(p.legend,host);
     tf.onchange=()=>{
       setIntervalForPane(p,Number(tf.value));
       save('intervals',panes.map(pane=>pane.interval));
-      if(book)render(true,p);
+      if(book){render(true,p);updateVwap(p);refreshVwap();}
     };
     return p;
   });
   let ticker='',day='',book, daily=[], revision=0, cancellation,refreshAt=0,source='',baseline=true;
   let messages={}, lastFrame=null, replay=false, priorFive=null;
+  const defaults={style:'candles',fast:true,slow:true,volume:true,macd:true,vwap:false};
+  function applyDrawingModes(p){
+    for(const check of p.palette.querySelectorAll('input')){
+      const key=check.dataset.mode;p[key]=check.checked=read(key,false)===true;
+    }
+    for(const b of p.palette.querySelectorAll('button'))b.disabled=p.drawLocked;
+    p.drawings.cancel();
+  }
+  function updateVwap(p){
+    const active=Boolean(p.options?.vwap) && p.interval<86400;
+    const points=book?.vwap||[];
+    p.vwap.setData(active?vwapByInterval(points,p.interval,p.times):[]);
+    p.vwapStatus.hidden=!active;
+    if(active)p.vwapStatus.textContent=points.length
+      ?'Session VWAP $'+points.at(-1).value.toFixed(p.places??2)+' · minute bars through '+clockOf(points.at(-1).time+60)+' ET'
+      :replay?'Session VWAP unavailable in scanner replay':'Session VWAP waiting for verified volume history';
+  }
+  function applyOptions(p,input){
+    const o={...defaults};
+    if(['candles','hollow','line'].includes(input?.style))o.style=input.style;
+    for(const key of ['fast','slow','volume','macd','vwap'])if(typeof input?.[key]==='boolean')o[key]=input[key];
+    const wasMacd=p.options?.macd??true;
+    p.options=o;
+    p.legend.replaceChildren();
+    for(const [key,name,cls] of [['fast','EMA 8','study-fast'],['slow','EMA 21','study-slow'],['volume','Volume',''],['macd','MACD 12/26/9','']]){
+      if(o[key]){
+        const item=document.createElement('span');item.textContent=name;item.className=cls;p.legend.append(item);
+      }
+    }
+    const transparent='rgba(0,0,0,0)',line=o.style==='line';
+    p.candle.applyOptions({upColor:o.style==='candles'?'#16ed94':transparent,downColor:line?transparent:'#ff445c',
+      wickUpColor:line?transparent:'#16ed94',wickDownColor:line?transparent:'#ff445c',
+      borderVisible:o.style==='hollow',borderUpColor:'#16ed94',borderDownColor:'#ff445c',lastValueVisible:!line});
+    p.closeLine.applyOptions({visible:line,lastValueVisible:line});
+    if(!line)p.closeLine.setData([]);
+    p.volume.applyOptions({visible:o.volume});
+    p.studies[0].applyOptions({visible:o.fast});p.studies[1].applyOptions({visible:o.slow});
+    if(wasMacd!==o.macd){
+      if(o.macd && p.chart.panes().length===1)p.chart.addPane();
+      for(const study of p.studies.slice(2)){
+        study.applyOptions({visible:o.macd});study.moveToPane(o.macd?1:0);
+      }
+      p.chart.panes()[0].setStretchFactor(3.5);
+    }
+    updateVwap(p);
+    if(book && p.last)render(true,p);
+  }
+  const dialog=document.createElement('dialog');
+  dialog.className='chart-settings';
+  dialog.setAttribute('aria-label','Chart settings');
+  dialog.innerHTML='<form method="dialog"><header><strong>Chart settings</strong><button value="close" aria-label="Close chart settings">Close</button></header>'+
+    '<label>Chart style<select name="style"><option value="candles">Candles</option><option value="hollow">Hollow up candles</option><option value="line">Close line</option></select></label>'+
+    '<fieldset><legend>Indicators</legend></fieldset>'+
+    '<label>Saved indicator template<select name="templates"></select></label>'+
+    '<div class="template-save"><label>Template name<input name="templateName" maxlength="60" autocomplete="off"></label><button type="button" name="saveTemplate">Save template</button></div>'+
+    '<button type="button" name="refresh">Refresh chart history</button><output aria-live="polite"></output></form>';
+  document.body.append(dialog);
+  const form=dialog.querySelector('form'),fields=form.elements;
+  const choices={fast:'EMA 8',slow:'EMA 21',volume:'Volume',macd:'MACD (12, 26, 9)',vwap:'Session VWAP · 4 a.m. ET (intraday)'};
+  for(const [key,label] of Object.entries(choices)){
+    const wrap=document.createElement('label'),check=document.createElement('input');
+    check.type='checkbox';check.name=key;wrap.append(check,' '+label);form.querySelector('fieldset').append(wrap);
+  }
+  let editing=null;
+  const templates=()=>new Map(read('study-templates',[]));
+  function templateList(name=''){
+    fields.templates.replaceChildren(new Option('Choose a template',''));
+    for(const title of templates().keys())fields.templates.add(new Option(title,title));
+    fields.templates.value=name;
+  }
+  function displayOptions(){
+    fields.style.value=editing.options.style;
+    for(const key of Object.keys(choices))fields[key].checked=editing.options[key];
+    fields.vwap.disabled=editing.interval===86400;
+  }
+  function openChartSettings(p){
+    editing=p;form.querySelector('strong').textContent=ticker+' · '+chartIntervals.get(p.interval)+' chart';
+    displayOptions();templateList();fields.templateName.value='';form.querySelector('output').textContent='';
+    fields.refresh.disabled=replay;dialog.showModal();
+  }
+  function persistOptions(){
+    save('pane-studies',panes.map(p=>p.options));
+  }
+  form.onchange=e=>{
+    const key=e.target.name;
+    if(key==='templates'){
+      const name=fields.templates.value,chosen=templates().get(name);
+      if(chosen){applyOptions(editing,{...editing.options,...chosen});displayOptions();persistOptions();fields.templateName.value=name;}
+    }else if(key==='style' || Object.hasOwn(choices,key)){
+      applyOptions(editing,{...editing.options,[key]:key==='style'?fields.style.value:fields[key].checked});
+      persistOptions();fields.templates.value='';
+    }
+    refreshVwap();
+  };
+  fields.saveTemplate.onclick=()=>{
+    const name=fields.templateName.value.trim(),out=form.querySelector('output');
+    if(!name){out.textContent='Enter a template name.';fields.templateName.focus();return;}
+    const all=templates(),studies={};
+    for(const key of Object.keys(choices))studies[key]=editing.options[key];
+    all.set(name,studies);save('study-templates',[...all]);templateList(name);
+    out.textContent=unsaved.has(storageKey('study-templates'))?'Saved for this tab only.':'Template saved in this browser.';
+  };
+  fields.refresh.onclick=()=>{
+    if(replay || !ticker)return;
+    cancellation.abort();cancellation=new AbortController();revision++;
+    nextVwapAt=0;refreshVwap();
+    for(const period of ['intraday','daily','prior5m'])load(period,revision);
+    form.querySelector('output').textContent='Requested fresh history for '+ticker+'.';
+  };
+  dialog.addEventListener('close',()=>{editing=null;});
   const otherAxes=new Map();
   function sourceTimes(interval){
     const active=panes.find(p=>p.interval===interval);
@@ -254,10 +411,12 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     p.expand.setAttribute('aria-label',p.expand.textContent+' '+chartIntervals.get(seconds)+' chart');
     p.chart.applyOptions({timeScale:{timeVisible:seconds!==86400,secondsVisible:seconds<60}});
     resetView(p);p.drawings.reload();
+    updateVwap(p);
   }
   window.addEventListener('storage',e=>{
     if(e.key)histories.delete(e.key);else histories.clear();
     if(ticker && (!e.key || e.key===storageKey(drawingTag())))refreshDrawings();
+    if(!e.key || ['drawLocked','magnet'].some(k=>e.key===storageKey(k)))panes.forEach(applyDrawingModes);
   });
   const ohlc = ([time,open,high,low,close])=>({time,open,high,low,close});
   const vol = ([time,open,,,close,value])=>({time,value,color:close>=open?'#27976b':'#c14a59'});
@@ -272,12 +431,13 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     if(latest){
       const places=latest[4]<1?4:2;
       if(p.places!==places){
-        p.candle.applyOptions({priceFormat:{type:'price',precision:places,minMove:10**-places}});
+        for(const series of [p.candle,p.closeLine,p.vwap])series.applyOptions({priceFormat:{type:'price',precision:places,minMove:10**-places}});
         p.places=places;
       }
     }
     if(reset || !p.last){
       p.candle.setData(rows.map(ohlc));p.volume.setData(rows.map(vol));
+      if(p.options?.style==='line')p.closeLine.setData(rows.map(r=>({time:r[0],value:r[4]})));
       p.previousStudy=null;p.currentStudy=null;p.studyTime=null;
       const data=p.studies.map(()=>[]);
       for(const row of rows)advanceStudies(p,row).forEach((point,i)=>data[i].push(point));
@@ -290,6 +450,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
           for(const r of rows.slice(i)){
             if(r[0]<p.last[0] || (r[0]===p.last[0] && r.every((v,j)=>v===p.last[j])))continue;
             p.candle.update(ohlc(r));p.volume.update(vol(r));
+            if(p.options?.style==='line')p.closeLine.update({time:r[0],value:r[4]});
             advanceStudies(p,r).forEach((point,j)=>p.studies[j].update(point));
             const time=intradayTime(r[0]);
             if(time>p.times.at(-1))p.times.push(time);
@@ -301,6 +462,12 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     p.last=rows.at(-1)||null;
   }
   let completed=[], dailyCurrent=null;
+  let nextVwapAt=0;
+  function refreshVwap(){
+    if(!book||replay||Date.now()<nextVwapAt||!panes.some(p=>p.options?.vwap&&p.interval<86400))return;
+    nextVwapAt=Date.now()+30000;
+    load('vwap',revision);
+  }
   function render(reset,onlyPane) {
     // Full history changes only on backfill. Each live frame re-aggregates the open
     // five-minute window plus any new bars and updates just the affected series tails.
@@ -337,10 +504,15 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       const data=await res.json();
       if(token!==revision || data.symbol!==ticker || data.session!==day)return;
       otherAxes.clear();
+      if(period==='vwap'){
+        if(data.cutoff<(book.vwapCutoff||0))return;
+        book.vwapCutoff=data.cutoff;book.vwap=sessionVwap(data.bars);
+        panes.forEach(updateVwap);delete messages.vwap;labels();return;
+      }
       if(period==='prior5m'){
         priorFive=data.bars;
         messages[period]=priorFive.length?'5m and longer intraday charts from '+sessionOf(priorFive[0][0])+' · Drag right for older bars':'No prior 5m bars returned for the last 30 calendar days';
-        for(const pane of panes)if(pane.interval>=300 && pane.interval<86400)render(true,pane);
+        for(const pane of panes)if(pane.interval>=300 && pane.interval<86400){render(true,pane);updateVwap(pane);}
         for(const pane of panes)pane.drawings.invalidate();
         labels();return;
       }
@@ -350,11 +522,13 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       messages[period]=period==='daily'?(daily.length?'Daily history through '+daily.at(-1)[0]:'No prior daily bars'):
         (data.bars.length?'Massive history through '+clockOf(data.cutoff)+' ET':'No completed history bars returned');
       render(true);
+      if(period==='intraday')panes.forEach(updateVwap);
       for(const p of panes)if((p.interval===86400)===(period==='daily'))p.loaded=true;
     }catch(err){if(token!==revision || err.name==='AbortError')return;messages[period]=period+' history unavailable ('+err.message+')';}
     labels();
   }
   function select(symbol,session=sessionOf(Date.now()/1000),isReplay=false){
+    if(dialog.open)dialog.close();
     cancellation?.abort(); cancellation=new AbortController();revision++;
     otherAxes.clear();
     selectedDrawing=null;
@@ -363,18 +537,21 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       const saved=read('intervals',[]);
       if(Array.isArray(saved))panes.forEach((p,i)=>{if(chartIntervals.has(saved[i]))setIntervalForPane(p,saved[i]);});
       preferencesRead=true;
+      const savedOptions=read('pane-studies',[]);
+      panes.forEach((p,i)=>{applyOptions(p,savedOptions?.[i]);applyDrawingModes(p);});
     }
-    for(const p of panes){show([],p,true);resetView(p);p.title.textContent=symbol;}
+    for(const p of panes){show([],p,true);resetView(p);p.title.textContent=symbol;updateVwap(p);}
     refreshDrawings();
     status.textContent='Waiting for the first eligible '+ticker+' trade'; timing.textContent='';
     messages=replay?{history:'Recorded scanner frames'}:{intraday:'Loading intraday history',daily:'Loading daily history'};labels();
-    refreshAt=Date.now()+180000;
+    refreshAt=Date.now()+180000;nextVwapAt=0;refreshVwap();
     if(!replay){load('intraday',revision);load('daily',revision);load('prior5m',revision);}
   }
   function observe(frame){
     if(!ticker)return;
     const session=sessionOf(frame.preview_now||frame.sent_at||Date.now()/1000);
     if(session!==day || Boolean(frame.preview)!==replay)select(ticker,session,Boolean(frame.preview));
+    refreshVwap();
     if(!replay && Date.now()>refreshAt){refreshAt=Date.now()+180000;load('intraday',revision);if(!daily.length)load('daily',revision);if(priorFive===null)load('prior5m',revision);}
     if(source && frame.chart_generation && frame.chart_generation!==source)select(ticker,session,replay);
     source=frame.chart_generation;
