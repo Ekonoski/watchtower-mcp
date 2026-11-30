@@ -36,7 +36,10 @@
       assert(chart.timeScale().getVisibleLogicalRange().to>10,'Time scale still panned away');
     }
     checkRange(.01);
-    draw.click();created[0].click({time:t+60,point:{y:48}});created[0].click({time:t+480,point:{y:78}});await frames();
+    const firstTool=first.querySelector('[aria-label^="Drawing tool"]');
+    assert(firstTool.value==='horizontal','Expected neutral horizontal line by default');
+    firstTool.value='trend';firstTool.dispatchEvent(new Event('change'));
+    created[0].click({time:t+60,point:{y:48}});created[0].click({time:t+480,point:{y:78}});await frames();
     const key='wt.chart.v1:'+user+':replay-drawings:PENNY',saved=localStorage.getItem(key);
     assert(JSON.parse(saved).length===1&&!undo.disabled,'Drawing failed');
     function gold(){
@@ -47,7 +50,7 @@
     }
     assert(gold(),'Saved line was not painted');
     const change=value=>{tf.value=value;tf.dispatchEvent(new Event('change'));};
-    change('900');await frames();assert(undo.disabled&&!gold(),'Line leaked into another timeframe');
+    change('900');await frames();assert(!undo.disabled&&gold(),'Trendline missing on another timeframe');
     change('60');await frames();assert(!undo.disabled&&gold(),'Line did not return');
     scale.setVisibleRange({from:.005,to:.021});select('HIGH',188);await frames();checkRange(188);
     assert(undo.disabled&&!gold(),'Line leaked across tickers');
@@ -83,9 +86,67 @@
     assert(gold(),'Future ray disappeared after a gap in trades');
     undo.click();
     localStorage.setItem('wt.chart.v1:'+user+':replay-lines:IMPORT:86400',JSON.stringify([[{time:day,price:.01},{time:'2026-11-27',price:.01}]]));
-    select('IMPORT',.01);await frames();assert(levels.textContent.includes('Horizontal line $0.0100'),'Old daily horizontal missing');
+    select('IMPORT',.01);await frames();assert(levels.textContent.includes('Level $0.0100'),'Old daily horizontal missing');
     select('PENNY',.01);await frames();
-    result.textContent='PASS · Price/time recenter in both directions, line paint, symbol and interval isolation, persistence, undo, timeframe changes live updates, shared daily levels, legacy import, and future rays.';
+    for(const [index,interval] of ['60','10','300','86400'].entries()){
+      selects[index].value=interval;selects[index].dispatchEvent(new Event('change'));
+    }
+    await frames();
+    // Inspect the rendered stroke, independent of the toolbar and the shared price list.
+    const overlay=section=>section.querySelectorAll('canvas')[1];
+    function stroke(pane){
+      const canvas=overlay(sections[pane]),{width,height}=canvas;
+      const pixels=canvas.getContext('2d').getImageData(0,0,width,height).data;
+      let longest=[];
+      for(let y=0;y<height;y++){
+        const xs=[];
+        for(let x=0;x<width;x++){
+          const i=(y*width+x)*4;
+          const r=pixels[i],g=pixels[i+1],b=pixels[i+2];
+          if(r>140&&g>110&&g>.70*r&&r>g+13&&b<g*.80)xs.push(x);
+        }
+        if(xs.length>longest.length)longest=xs;
+      }
+      return {left:longest[0],right:longest.at(-1),width,count:longest.length};
+    }
+    const from=t+420;
+    for(const kind of ['horizontal','horizontalRay']){
+      pick(0,kind);created[0].click({time:from,point:{y:65}});await frames();
+      const record=localStorage.getItem(key);
+      const verify=()=>{
+        for(const [pane] of sections.entries()){
+          const s=stroke(pane);
+          assert(s.count>3&&s.right>=s.width-8,kind+' missing on pane '+pane+' '+JSON.stringify(s));
+          if(kind==='horizontal')assert(s.left<3,'Full line stopped short');
+          else assert(s.left>3,'Ray lost its starting time on pane '+pane);
+        }
+      };
+      verify();
+      select('HIGH',188);await frames();assert(levels.hidden&&sections.every((_,i)=>!stroke(i).count),'Level leaked to other ticker');
+      select('PENNY',.01);await frames();verify();
+      assert(localStorage.getItem(key)===record,'Stored drawing changed on ticker switch');
+      sections[3].querySelectorAll('button')[1].click();await frames();
+      assert(levels.hidden&&sections.every((_,i)=>!stroke(i).count),'Undo did not clear all panes');
+    }
+    for(const kind of ['trend','ray','extended','vertical','support','resistance']){
+      const dailyDrawing=['trend','ray','extended'].includes(kind),pane=dailyDrawing?3:0;
+      const readPixels=section=>{const c=overlay(section);return c.getContext('2d').getImageData(0,0,c.width,c.height).data;};
+      const before=sections.map(readPixels);
+      pick(pane,kind);
+      created[pane].click({time:dailyDrawing?day:from,point:{y:64}});
+      if(dailyDrawing)created[pane].click({time:'2026-12-01',point:{y:80}});
+      await frames();
+      for(const [i,section] of sections.entries()){
+        const pixels=readPixels(section);
+        let count=0;
+        for(let j=0;j<pixels.length;j+=4){
+          if(Math.abs(pixels[j]-before[i][j])+Math.abs(pixels[j+1]-before[i][j+1])>40)count++;
+        }
+        assert(count>3,kind+' did not paint on pane '+i);
+      }
+      sections[0].querySelectorAll('button')[1].click();await frames();
+    }
+    result.textContent='PASS · All eight tools painted on four timeframes. Horizontal line and ray geometry, ticker round-trip, undo, automatic scaling, daily trendline projection, legacy import, and future rays.';
     localStorage.removeItem(key);localStorage.removeItem('wt.chart.v1:'+user+':intervals');
   }catch(e){result.textContent='FAIL · '+e.stack;}
 })();

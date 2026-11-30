@@ -33,3 +33,13 @@ class ChartHistoryTests(unittest.IsolatedAsyncioTestCase):
             result=await chart_history('SPY','daily',now)
             self.assertEqual(result['bars'],[])
 
+    async def test_five_minute_prior_sessions_exclude_today_and_overnight(self):
+        now = datetime(2026, 12, 1, 8, tzinfo=ET)
+        stamps = [datetime(2026, 11, 30, hour, tzinfo=ET) for hour in (3, 4, 19, 20)] + [now]
+        rows = [dict(t=int(t.timestamp())*1000,o=1,h=2,l=1,c=2,v=100) for t in stamps]
+        _history.cache_clear()
+        with patch('analysis.linked_charts.Providers.pages', return_value=rows) as get:
+            result = await chart_history('APUS', 'prior5m', now)
+            self.assertIn('/5/minute/2026-11-01/2026-11-30', get.call_args.args[0])
+            self.assertEqual([r[0] for r in result['bars']], [int(t.timestamp()) for t in stamps[1:3]])
+
