@@ -22,6 +22,10 @@ from analysis.scanner_reference_data import Providers, ReferenceLoader, baseline
 ET = ZoneInfo('America/New_York')
 log = logging.getLogger(__name__)
 
+# Massive's stocks reference marks 57–60 as short-sale restriction status.
+# They can accompany an otherwise regular, odd-lot or extended-hours print.
+_DISPLAY_TRADE_CODES = frozenset({0, 12, 14, 37, 41, 57, 58, 59, 60})
+
 
 class StockConnectionLimit(Exception):
     """Massive explicitly refused another stock-stream owner."""
@@ -133,7 +137,7 @@ class TapeBook:
             self.invalid+=1
             return False
         codes=set(condition_list)
-        if not codes.issubset({0,12,14,37,41}):
+        if not codes.issubset(_DISPLAY_TRADE_CODES):
             self.filtered_conditions+=1
             return False
         symbol=event.get('sym');sequence=finite(event.get('q'))
