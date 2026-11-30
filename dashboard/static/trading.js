@@ -211,11 +211,12 @@ if(typeof document!=='undefined') (()=>{
     if(!frame)return;
     const query=$('symbol-search').value.trim().toUpperCase(),direction=$('move-filter').value;
     const band=$('price-band').value, group=frame.scanner?.[band], view=group?.[feed];
-    const range=band==='preferred'?[3,8]:band==='broader'?[3,20]:[0,Infinity];
+    const bounds=$('price-band').selectedOptions[0].dataset;
+    const low=Number(bounds.min??0),high=Number(bounds.max??Infinity);
     let rows=feed==='alerts'?[...(frame.alerts||[])]:[...(view?.rows||[])];
     const dayRank=feed==='leaders'||feed==='companies';
     const field=dayRank?'chg_pct':feed==='alerts'?'move_pct':'move_1m';
-    rows=rows.filter(r=>r.price>=range[0]&&r.price<=range[1]&&(!query||r.ticker.includes(query))&&
+    rows=rows.filter(r=>r.price>=low&&r.price<=high&&(!query||r.ticker.includes(query))&&
       (direction==='all'||(direction==='up'?r[field]>0:r[field]<0)));
     // Capture first display in the selected view only, with its filters.
     // Do not mislabel server events or off-screen lists as visible discoveries.

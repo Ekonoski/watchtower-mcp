@@ -42,7 +42,7 @@ and browser render history are not reconstructed from these alerts.
 The server samples the same ScannerFocus views as the UI at a target cadence of
 one second, independently of database writes and browser requests. It records
 leaders, fresh momentum, five-minute focus holds and volume lists across the
-preferred ($3-$8), broader ($3-$20) and unrestricted bands. All keep the UI's
+preferred ($3-$8), broader ($3-$20), $1-$20 and unrestricted bands. All keep the UI's
 100-row cap, total eligible counts, omitted counts, missing day references and
 warmup counts. This is the observed streaming universe, not proof that every
 listed US stock had coverage.
