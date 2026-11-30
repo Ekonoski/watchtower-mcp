@@ -1874,7 +1874,7 @@ def register_routes(mcp) -> None:
     @mcp.custom_route("/dashboard/trading-assets/{asset}", methods=["GET"])
     async def trading_asset(request: Request):
         asset = request.path_params.get("asset")
-        if asset not in ("trading.css", "trading.js", "linked-charts.js",
+        if asset not in ("trading.css", "trading.js", "linked-charts.js", "chart-drawings.js",
                          "lightweight-charts.js", "lightweight-charts-LICENSE.txt"):
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(os.path.join(_STATIC_DIR, asset),

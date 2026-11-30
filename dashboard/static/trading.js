@@ -68,7 +68,7 @@ if(typeof document!=='undefined') (()=>{
     $('risk-size').textContent=g.error?'—':g.shares.toLocaleString();
     return g;
   }
-  const charts=window.createLinkedCharts();
+  const charts=window.createLinkedCharts(()=>user);
   function select(symbol){
     if(!/^[A-Z0-9.\-]{1,16}$/.test(symbol)||symbol===selection)return;
     selection=symbol;key='wt.paper-plan.v1:'+user+':'+symbol;loadPlan();
