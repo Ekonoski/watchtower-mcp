@@ -12,6 +12,7 @@ from analysis.scanner_news import article
 
 TECH_FEED = "https://rss.investorbrandnetwork.com/tmw/feed/"
 RSS_FEEDS = {"TechMediaWire": TECH_FEED,
+             "GlobeNewswire": "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies",
              "PR Newswire": "https://www.prnewswire.com/rss/news-releases-list.rss",
              "TMX Newsfile": "https://feeds.newsfilecorp.com/global/Last25Stories"}
 SOURCES = (*RSS_FEEDS, "FMP stock", "FMP releases")
@@ -61,7 +62,7 @@ class MarketNews:
                     symbol = raw.get("symbol")
                     if source in RSS_FEEDS:
                         raw = {**raw, "publishedDate":parsedate_to_datetime(raw["rss_date"]).isoformat()}
-                    kind = "press_release" if source in ("FMP releases","PR Newswire","TMX Newsfile") else "article"
+                    kind = "press_release" if source in ("FMP releases","PR Newswire","TMX Newsfile","GlobeNewswire") else "article"
                     item = article(raw, source, kind, symbol, received)
                     oldest = min(oldest, item["published_at"])
                     # A newly indexed release may have an old publication timestamp.
@@ -77,6 +78,7 @@ class MarketNews:
     async def poll(self, source):
         while True:
             now = time.time()
+            delay = 15 if source in RSS_FEEDS else 30
             since = max(now-86400, self.last_success.get(source, 0)-900)
             try:
                 rows, invalid, capped = await asyncio.to_thread(self.fetch, source, since)
@@ -95,8 +97,10 @@ class MarketNews:
                 self.health[source] = dict(checked_at=time.time(), invalid=invalid, capped=capped)
             except Exception as exc:
                 self.health[source] = dict(checked_at=time.time(), error=str(exc))
+                if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code in (403, 429):
+                    delay = 300
             self.items = {k:v for k,v in self.items.items() if v["published_at"] >= now-86400}
-            await asyncio.sleep(15 if source in RSS_FEEDS else 30)
+            await asyncio.sleep(delay)
 
     async def run(self):
         await asyncio.gather(*(self.poll(source) for source in SOURCES))

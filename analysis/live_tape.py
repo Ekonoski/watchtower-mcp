@@ -277,10 +277,10 @@ class TapeBook:
         scanner=self.focus.views(rows,now,day_rows=day_rows.values())
         enriched={}
         for group in scanner.values():
-            for family in ('leaders','fresh','focus','volume'):
+            for family in ('leaders','companies','fresh','focus','volume'):
                 for i,row in enumerate(group[family]['rows']):
                     ticker=row['ticker']
-                    if family == 'leaders':
+                    if family in ('leaders','companies'):
                         cache_key = ('day', ticker)
                         if cache_key not in enriched:
                             enriched[cache_key] = self.with_volume(row, now)
@@ -341,6 +341,7 @@ class LiveTape:
         self.reference_task=None
         self.scanner_reference_task=None
         self.float_catalog_task=None
+        self.company_catalog_task=None
         self.float_catalog_status={'status':'not started'}
         self.float_catalog_attempt_at=None
         self.scanner_loader=None
@@ -435,11 +436,35 @@ class LiveTape:
             await self._stream()
         finally:
             self.connection_event('worker_stopped')
-            for task in (self.reference_task,self.scanner_reference_task,self.float_catalog_task,self.news_task,self.market_news_task):
+            for task in (self.reference_task,self.scanner_reference_task,self.float_catalog_task,self.company_catalog_task,self.news_task,self.market_news_task):
                 if task and not task.done():
                     task.cancel()
                     try:await task
                     except asyncio.CancelledError:pass
+
+    async def refresh_company_catalog(self):
+        focus = self.book.focus
+        def fetch():
+            symbols = set()
+            for kind in ('CS', 'ADRC'):
+                rows = self.scanner_loader.provider.pages(
+                    'https://api.massive.com/v3/reference/tickers?market=stocks&locale=us&active=true'
+                    f'&type={kind}&limit=1000')
+                matching = {r['ticker'] for r in rows if r.get('type') == kind and r.get('ticker')}
+                if not matching:
+                    raise ValueError(f'Empty {kind} catalog')
+                symbols.update(matching)
+            return symbols
+        while self.enabled():
+            try:
+                symbols = await asyncio.to_thread(fetch)
+                focus.company_symbols = symbols
+                focus.company_catalog = {'status':'available', 'as_of':time.time(), 'count':len(symbols)}
+                delay = 21600
+            except Exception as exc:
+                focus.company_catalog = {**focus.company_catalog, 'status':'unavailable', 'error':str(exc)}
+                delay = 300
+            await asyncio.sleep(delay)
 
     async def load_selected_news(self):
         while self.enabled():
@@ -509,6 +534,7 @@ class LiveTape:
         from analysis.market_news import MarketNews
         self.market_news = MarketNews(self.news_context.provider)
         self.market_news_task = asyncio.create_task(self.market_news.run())
+        self.company_catalog_task = asyncio.create_task(self.refresh_company_catalog())
         self.news_task=asyncio.create_task(self.load_selected_news())
         self.scanner_reference_task=asyncio.create_task(self.load_scanner_references())
         backoff=2

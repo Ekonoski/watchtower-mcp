@@ -11,6 +11,8 @@ class ScannerFocus:
     def __init__(self, hold_seconds=300):
         self.hold_seconds = hold_seconds
         self.attention = {}
+        self.company_symbols = set()
+        self.company_catalog = {'status':'loading'}
 
     def reset(self):
         self.attention.clear()
@@ -55,6 +57,8 @@ class ScannerFocus:
             def capped(items):
                 return {'rows': items[:limit], 'total': len(items), 'omitted': max(0, len(items)-limit)}
             result[band] = {'leaders': capped(leaders), 'fresh': capped(fresh), 'focus': capped(focus),
+                            'companies': {**capped([r for r in leaders if r['ticker'] in self.company_symbols]),
+                                          'catalog': self.company_catalog},
                             'volume': capped(volume),
                             'warming': sum(r.get('move_1m') is None for r in active),
                             'missing_day_reference': sum(r.get('chg_pct') is None for r in active)}

@@ -124,10 +124,17 @@ if(typeof document!=='undefined') (()=>{
   $('news-more').onclick=()=>{newsLimit+=25;showMarketNews();};
   function connect(){
     previousVisibleFrame=null;
+    const started=performance.now();
     if(stream)stream.close();
-    stream=new EventSource('/api/trading/stream'+(selection?'?symbol='+encodeURIComponent(selection):''));
+    const params=new URLSearchParams({band:$('price-band').value,view:feed});
+    if(selection)params.set('symbol',selection);
+    stream=new EventSource('/api/trading/stream?'+params);
+    const currentStream=stream;
+    stream.onopen=()=>{streamOpenedAt=performance.now();};
+    streamOpenedAt=started;
     stream.addEventListener('auth',()=>{stream.close();connectionLost=true;$('feed-state').textContent='Sign in required';$('feed-note').textContent='Open Account & research to sign in, then reload.';});
     stream.onmessage=event=>{
+      if(stream!==currentStream)return;
       const receivedMono=performance.now(),receivedWall=Date.now();
       try{frame=JSON.parse(event.data);}catch{$('feed-state').textContent='Invalid response';return;}
       if(!frame.preview&&n(frame.market_news_revision)&&frame.market_news_revision!==marketNews?.revision)refreshMarketNews();
@@ -152,6 +159,13 @@ if(typeof document!=='undefined') (()=>{
       });
     };
     stream.onerror=()=>{connectionLost=true;$('feed-state').textContent='Disconnected';$('feed-state').className='amber';$('feed-note').textContent='Reconnecting. Displayed prices retain their original timestamps.';};
+  }
+  let streamOpenedAt=0;
+  function recoverStalledStream(){
+    // Even a quiet market gets server frames. An open but stalled SSE socket
+    // doesn't trigger the browser's native retry until the transport closes.
+    if(tabVisible && !frame?.preview && stream?.readyState===EventSource.OPEN &&
+       performance.now()-Math.max(lastFrame,streamOpenedAt)>6500)connect();
   }
   function effectiveNow(){return frame?.preview&&frame.preview_now?frame.preview_now:Date.now()/1000;}
   function renderHealth(){
@@ -185,7 +199,8 @@ if(typeof document!=='undefined') (()=>{
     const band=$('price-band').value, group=frame.scanner?.[band], view=group?.[feed];
     const range=band==='preferred'?[3,8]:band==='broader'?[3,20]:[0,Infinity];
     let rows=feed==='alerts'?[...(frame.alerts||[])]:[...(view?.rows||[])];
-    const field=feed==='leaders'?'chg_pct':feed==='alerts'?'move_pct':'move_1m';
+    const dayRank=feed==='leaders'||feed==='companies';
+    const field=dayRank?'chg_pct':feed==='alerts'?'move_pct':'move_1m';
     rows=rows.filter(r=>r.price>=range[0]&&r.price<=range[1]&&(!query||r.ticker.includes(query))&&
       (direction==='all'||(direction==='up'?r[field]>0:r[field]<0)));
     // Capture first display in the selected view only, with its filters.
@@ -200,7 +215,7 @@ if(typeof document!=='undefined') (()=>{
         const family=observedFeed==='alerts'?
           (r.direction==='up'&&r.label==='5% / 5m'?'Squeeze Alert - Up 5% in 5min':
            r.direction==='up'&&r.label==='10% / 10m'?'Squeeze Alert - Up 10% in 10min':'Watchtower '+r.label+' '+r.direction):
-          observedFeed==='leaders'?'Top Gainers':observedFeed==='volume'?'Top Volume 5 Minutes':'Watchtower experimental '+observedFeed;
+          observedFeed==='leaders'?'Top Gainers':observedFeed==='companies'?'Common shares and ADR leaders':observedFeed==='volume'?'Top Volume 5 Minutes':'Watchtower experimental '+observedFeed;
         const key=[observedFrame.session_date,family,r.ticker,band,query,direction].join('|');
         if(discoveryKeys.has(key))continue;
         // Bound both arrays and key storage; disclose observations refused at cap.
@@ -217,20 +232,25 @@ if(typeof document!=='undefined') (()=>{
     $('move-empty').querySelector('h3').textContent=query?'No match in this view':'No qualifying names';
     $('move-empty').querySelector('p').textContent='Select another view or price range. Enter a ticker to inspect it directly. Unknown history is not a zero reading.';
     $('mover-body').innerHTML=rows.map(r=>{
-      const hasTape=feed==='leaders'&&n(r.tape_at)&&n(r.tape_price);
+      const hasTape=dayRank&&n(r.tape_at)&&n(r.tape_price);
       const priceStamp=hasTape?r.tape_at:r.market_at;
       const age=n(priceStamp)?effectiveNow()-priceStamp:null,stale=age===null||age>15;
       const held=feed==='focus'?`<small>${stale?'Stale price · ':''}${r.attention_state==='holding'?'Pullback / cooling':'Qualified'} · ${Math.max(0,r.hold_remaining_seconds-(effectiveNow()-frame.sent_at)).toFixed(0)}s hold</small>`:'';
       const continuation=feed==='continuation'?`<small>${esc(r.continuation?.state)} · ran ${esc(r.continuation?.runner_session)}</small><small>Catalyst / splits: check source</small>`:'';
       const oldPrice=['Minute snapshot','Second aggregate close'].includes(r.price_kind)?'<small>'+esc(r.price_kind)+'</small>':feed==='continuation'&&!r.continuation?.price_is_live?'<small>Historical / stale price</small>':'';
-      const basis=feed==='leaders'&&oldPrice?`Rank ${price(r.price)} · ${et(r.market_at)} ET`:null;
+      const basis=dayRank&&oldPrice?`Rank ${price(r.price)} · ${et(r.market_at)} ET`:null;
       const detail=hasTape?'':oldPrice;
       return `<tr class="${r.ticker===selection?'selected':''}"><td><button data-symbol="${esc(r.ticker)}">${esc(r.ticker)}</button><small>${feed==='alerts'?esc(r.label):basis|| (n(r.chg_pct)?pct(r.chg_pct)+' day':'Day change unavailable')}</small>${held}${continuation}</td><td>${price(hasTape?r.tape_price:r.price)}${detail}</td><td class="${color(r[field])}">${feed==='volume'?number(r.volume_5m?.volume):pct(r[field])}</td><td class="${stale?'amber':''}">${age===null?'No live print':age.toFixed(1)+'s'}${stale?'<small>Stale</small>':''}</td></tr>`;
     }).join('');
     $('mover-body').querySelectorAll('[data-symbol]').forEach(b=>b.onclick=()=>select(b.dataset.symbol));
-    $('movers').querySelector('th:nth-child(3)').textContent=feed==='leaders'?'DAY %':feed==='volume'?'5M VOL':feed==='alerts'?'MOVE':'1 MIN';
-    const rule=feed==='volume'?'Completed observed five-minute aggregate window; not RVOL.':feed==='leaders'?'Day rank and price band use the latest aggregate close, or the observed trade until a bar is available. Price and age show the newer observation.':feed==='fresh'?'At least +3% in an observed minute; prices ≤15s old.':feed==='focus'?'Retain for 5 minutes after last +10% day or +3%/minute qualification; newest arrivals first.':'5 / 10 minute threshold history; these are past alerts.';
+    $('movers').querySelector('th:nth-child(3)').textContent=dayRank?'DAY %':feed==='volume'?'5M VOL':feed==='alerts'?'MOVE':'1 MIN';
+    const rule=feed==='volume'?'Completed observed five-minute aggregate window; not RVOL.':dayRank?'Day rank and price band use the latest aggregate close, or the observed trade until a bar is available. Price and age show the newer observation.':feed==='fresh'?'At least +3% in an observed minute; prices ≤15s old.':feed==='focus'?'Retain for 5 minutes after last +10% day or +3%/minute qualification; newest arrivals first.':'5 / 10 minute threshold history; these are past alerts.';
     $('coverage-note').textContent=`${rows.length} shown · ${view?.omitted??frame.alerts_omitted??0} omitted by cap. ${rule} ${group?.warming??0} warming one-minute histories; ${group?.missing_day_reference??0} missing prior closes. Thresholds are research defaults, not entry signals.`;
+    if(feed==='companies'){
+      const catalog=view?.catalog;
+      $('coverage-note').textContent+=' Active US-listed common shares and common ADRs (Massive CS / ADRC). Catalog '+(catalog?.as_of?new Date(catalog.as_of*1000).toLocaleString():'pending')+'.';
+      if(catalog?.status!=='available')$('coverage-note').textContent+=' Classification '+(catalog?.status||'loading')+'. '+(catalog?.error||'');
+    }
     if(feed==='continuation')$('coverage-note').textContent=`${rows.length} shown · ${view?.omitted??0} omitted. Last 5 cached market sessions: prior +10% runner and ≥$1m approximate turnover. Momentum: +3%/1m. Volume: ≥10k/1m, ≥25k/5m and ≥2× local 5m average pace; not historical RVOL. History ${view?.history_status?.state||'loading'}; ${view?.history_status?.sessions?.join(', ')||view?.history_status?.reason||'waiting'}. News and splits unverified; research observations, not entries.`;
   }
   function renderFocus(){
@@ -322,12 +342,17 @@ if(typeof document!=='undefined') (()=>{
     }catch(error){$('history-status').textContent=error.message;}
     finally{$('export-history').disabled=false;}
   };
-  $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};$('move-filter').onchange=renderRows;$('price-band').onchange=renderRows;
-  document.querySelectorAll('[data-feed]').forEach(b=>b.onclick=()=>{feed=b.dataset.feed;document.querySelectorAll('[data-feed]').forEach(x=>x.classList.toggle('on',x===b));renderRows();});
+  function changeView(){
+    if(!frame?.preview)connect();
+    renderRows();
+  }
+  $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};$('move-filter').onchange=renderRows;$('price-band').onchange=changeView;
+  document.querySelectorAll('[data-feed]').forEach(b=>b.onclick=()=>{feed=b.dataset.feed;document.querySelectorAll('[data-feed]').forEach(x=>x.classList.toggle('on',x===b));changeView();});
   $('density').onclick=()=>{const compact=document.body.classList.toggle('compact');$('density').setAttribute('aria-pressed',String(compact));$('density').textContent=compact?'Comfortable view':'Compact view';};
   window.addEventListener('resize',()=>drawChart(frame?.history||[]));
   document.addEventListener('visibilitychange',()=>{tabVisible=!document.hidden;previousVisibleFrame=null;});
   setInterval(()=>{if(!tabVisible)return;$('clock').textContent=et(Date.now()/1000)+' ET';const elapsed=lastFrame?(performance.now()-lastFrame)/1000:null;$('frame-age').textContent=elapsed===null?'—':elapsed.toFixed(1)+'s ago';if(elapsed>3){$('feed-state').textContent='Browser stream interrupted';$('feed-state').className='amber';}else renderHealth();renderRows();renderFocus();},1000);
   setInterval(loadContext,60000);
+  setInterval(recoverStalledStream,1000);
   (async()=>{try{const r=await fetch('/api/me');if(!r.ok)throw Error('auth');const me=await r.json();user=me.username||'local';connect();loadContext();refreshMarketNews();}catch{$('feed-state').textContent='Sign in required';$('feed-note').textContent='Use Account & research to sign in, then reload this workspace.';}})();
 })();
