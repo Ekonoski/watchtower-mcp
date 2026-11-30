@@ -333,7 +333,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     }
     for(const p of panes){show([],p,true);resetView(p);p.title.textContent=symbol;}
     refreshDrawings();
-    status.textContent='Waiting for selected trades'; timing.textContent='';
+    status.textContent='Waiting for the first eligible '+ticker+' trade'; timing.textContent='';
     messages=replay?{history:'Recorded scanner frames'}:{intraday:'Loading intraday history',daily:'Loading daily history'};labels();
     refreshAt=Date.now()+180000;
     if(!replay){load('intraday',revision);load('daily',revision);load('prior5m',revision);}
@@ -347,7 +347,16 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     source=frame.chart_generation;
     if(frame.selected?.ticker!==ticker)return;
     const event=book.observe(frame.history||[]);
-    if(!event)return;
+    if(!event){
+      const row=frame.selected;
+      if(!replay && ['Second aggregate close','Minute snapshot'].includes(row.price_kind) &&
+          Number.isFinite(row.market_at) && (lastFrame===null || row.market_at>lastFrame)){
+        const last=lastFrame===null?'No eligible trade received for this chart':'Last eligible trade '+clockOf(lastFrame)+' ET';
+        status.textContent=last+' · Scanner: '+row.price_kind.toLowerCase()+' at '+clockOf(row.market_at)+' ET';
+        timing.textContent='';
+      }
+      return;
+    }
     render(false);
     const [ts,price]=event, slot=bucketOf(ts,10), token=revision, initial=baseline;
     baseline=false;lastFrame=ts;

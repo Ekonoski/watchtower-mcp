@@ -29,10 +29,18 @@ class TapeTests(unittest.TestCase):
         self.assertEqual(self.book.alerts[0]['direction'],'down')
     def test_invalid_and_late_prints_cannot_move_price(self):
         self.put(1)
-        for codes in ([13],[2],[44],[60]):self.assertFalse(self.put(2,50,conditions=codes))
+        for codes in ([13],[2],[44],[13,60],[999,60]):self.assertFalse(self.put(2,50,conditions=codes))
         self.assertFalse(self.book.ingest(self.trade(100,50),self.t+1))
         self.assertFalse(self.book.ingest(self.trade(2,50),self.t+100))
         self.assertEqual(self.book.rows['TEST']['price'],5)
+
+    def test_restriction_status_keeps_eligible_apus_trades_in_selected_history(self):
+        for i,codes in enumerate(([37,60],[14,37,41,60],[60],[14,41,60],[57],[58],[59])):
+            self.assertTrue(self.put(i,4.06,conditions=codes,symbol='APUS'))
+        snap=self.book.snapshot(self.t+7,selected='APUS')
+        self.assertEqual(len(snap['history']),7)
+        self.assertEqual(snap['selected']['price_kind'],'Observed trade (includes odd lots / extended hours)')
+        self.assertEqual(snap['selected']['conditions'],[59])
     def test_duplicate_sequence_and_same_millisecond(self):
         self.put(1,q=5)
         self.assertFalse(self.put(1,5.5,q=5))
