@@ -112,7 +112,7 @@ class Providers:
                 'window_seconds':300,'source':'Massive REST minute bars','bar_count':len(seen),
                 'trade_scope':'provider_eligible_aggregate_trades','session_scope':'extended_04_20_ET',
                 'session_date':datetime.fromtimestamp(end,ET).date().isoformat(),
-                'adjustment_basis':'unadjusted_no_splits_in_window','method':'same_clock_5m_14_sessions'}
+                'adjustment_basis':'target_session_shares','method':'same_clock_5m_14_sessions'}
 
     def load(self,ticker,target,sessions):
         if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker):raise ValueError('Invalid ticker')
@@ -138,17 +138,25 @@ class Providers:
             if isinstance(cap,(float,int)) and math.isfinite(cap) and cap>0 and details.get('ticker')==ticker:
                 result['market_cap']={'value':cap,'currency':details.get('currency_name'),
                                       'source':'Massive ticker overview','checked_at':time.time()}
-            listed=details.get('list_date')
-            if not listed or listed>sessions[0]:raise RuntimeError('Listing history does not cover all 14 baseline sessions')
-            splits=self.pages('https://api.massive.com/v3/reference/splits?'+urlencode({'ticker':ticker,'execution_date.gte':sessions[0],'execution_date.lte':target,'limit':1000}))
-            if splits:raise RuntimeError('Split in baseline window; raw-share volumes not comparable')
-            start=datetime.fromisoformat(sessions[0]).replace(hour=4,tzinfo=ET)
-            end=datetime.fromisoformat(sessions[-1]).replace(hour=20,tzinfo=ET)
-            bars=self.pages(f'https://api.massive.com/v2/aggs/ticker/{ticker}/range/1/minute/{int(start.timestamp()*1000)}/{int(end.timestamp()*1000)-1}?adjusted=false&sort=asc&limit=50000')
-            result['history']=build_profile(bars,sessions,target,time.time())
+            result['history']=self.load_history(ticker,target,sessions,details.get('list_date'))
         except Exception as exc:result['errors']['history']=str(exc)
         result['retrieved_at']=time.time()
         return result
+
+    def load_history(self,ticker,target,sessions,listed):
+        if not listed or listed>sessions[0]:raise RuntimeError('Listing history does not cover all 14 baseline sessions')
+        events=self.pages('https://api.massive.com/v3/reference/splits?'+urlencode({'ticker':ticker,'execution_date.gte':sessions[0],'execution_date.lte':target,'limit':1000}))
+        actions=[]
+        for event in events:
+            day=event.get('execution_date');old=event.get('split_from');new=event.get('split_to')
+            if (event.get('ticker')!=ticker or not isinstance(day,str) or not sessions[0]<=day<=target
+                or any(a['date']==day for a in actions) or not all(isinstance(v,(float,int)) and math.isfinite(v) and v>0 for v in (old,new))):
+                raise ValueError('Split date, identity or share ratio is incomplete or ambiguous')
+            actions.append({'date':date.fromisoformat(day).isoformat(),'old':old,'new':new})
+        start=datetime.fromisoformat(sessions[0]).replace(hour=4,tzinfo=ET)
+        end=datetime.fromisoformat(sessions[-1]).replace(hour=20,tzinfo=ET)
+        bars=self.pages(f'https://api.massive.com/v2/aggs/ticker/{ticker}/range/1/minute/{int(start.timestamp()*1000)}/{int(end.timestamp()*1000)-1}?adjusted=false&sort=asc&limit=50000')
+        return build_profile(bars,sessions,target,time.time(),actions)
 
     def load_float(self,ticker):
         if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker):raise ValueError('Invalid ticker')
@@ -223,7 +231,7 @@ def normalize_massive_float(rows,ticker,received_at):
     return max(parsed,key=lambda r:r['effective_at'])
 
 
-def build_profile(bars,sessions,target,received_at):
+def build_profile(bars,sessions,target,received_at,actions=()):
     if len(sessions)!=14 or len(set(sessions))!=14 or sessions!=sorted(sessions) or sessions[-1]>=target:
         raise ValueError('Require 14 ordered distinct prior sessions')
     totals={s:[0.0]*960 for s in sessions};seen={};sessions_with_data=set()
@@ -240,7 +248,8 @@ def build_profile(bars,sessions,target,received_at):
     missing=sorted(set(sessions)-sessions_with_data)
     if missing:raise ValueError('Entire baseline sessions absent: '+','.join(missing))
     # Missing individual intervals in a fully paginated aggregate response represent no eligible trades.
-    average=[sum(totals[s][i] for s in sessions)/14 for i in range(960)]
+    factors={s:math.prod(a['new']/a['old'] for a in actions if s<a['date']) for s in sessions}
+    average=[sum(totals[s][i]*factors[s] for s in sessions)/14 for i in range(960)]
     prefix=[0.0]
     for value in average:prefix.append(prefix[-1]+value)
     return {'target_session':target,'sessions':sessions,'sample_sessions':14,'history_end_session':sessions[-1],
@@ -249,7 +258,7 @@ def build_profile(bars,sessions,target,received_at):
             'mean_minute_volume':average,'mean_cumulative_volume':prefix,
             'mean_daily_extended_volume':prefix[-1],
             'trade_scope':'provider_eligible_aggregate_trades','session_scope':'extended_04_20_ET',
-            'adjustment_basis':'unadjusted_no_splits_in_window','bar_count':len(seen),
+            'adjustment_basis':'target_session_shares','split_actions':list(actions),'bar_count':len(seen),
             'method':'same_clock_14_session_mean','warrior_equivalence':'unverified'}
 
 
@@ -275,7 +284,7 @@ class ReferenceLoader:
         self.target=None;self.sessions=None;self.pending=[];self.loaded={};self.attempted={}
         self.errors={};self.deferred=set();self.status='idle'
 
-    def request(self,tickers,target,now):
+    def request(self,tickers,target,now,leaders=()):
         if target!=self.target:
             self.target=target;self.sessions=None;self.pending=[];self.loaded={}
             self.attempted={};self.errors={};self.deferred=set()
@@ -285,7 +294,7 @@ class ReferenceLoader:
             result=self.loaded.get(ticker)
             if result and not result.get('errors'):continue
             if now-self.attempted.get(ticker,-1e20)<1800:continue
-            if ticker not in self.attempted and len(set(self.attempted)|set(self.pending))>=self.max_symbols:
+            if ticker not in leaders and ticker not in self.attempted and len(set(self.attempted)|set(self.pending))>=self.max_symbols:
                 self.deferred.add(ticker);continue
             self.pending.append(ticker)
             self.deferred.discard(ticker)
@@ -302,7 +311,11 @@ class ReferenceLoader:
             try:
                 cached=json.loads(path.read_text(encoding='utf-8'))
                 if (cached.get('ticker')==ticker and cached.get('target_session')==target
-                    and 'security_type' in cached and not cached.get('errors') and 0<=time.time()-cached['retrieved_at']<86400):return cached
+                    and 'security_type' in cached and not cached.get('errors') and 0<=time.time()-cached['retrieved_at']<86400):
+                    profile=cached.get('history') or {}
+                    if profile.get('adjustment_basis')=='unadjusted_no_splits_in_window':
+                        profile.update(adjustment_basis='target_session_shares',split_actions=[])
+                    return cached
             except (ValueError,KeyError,OSError):pass
         if self.sessions is None:self.sessions=self.provider.sessions_before(target)
         result=self.provider.load(ticker,target,self.sessions)
@@ -330,4 +343,4 @@ class ReferenceLoader:
         return {'status':self.status,'target_session':self.target,'loaded_count':len(self.loaded),
             'pending_count':len(self.pending),'deferred_count':len(self.deferred),'symbol_cap':self.max_symbols,
             'failed_count':len(self.errors),'errors':dict(self.errors),
-            'scope':'Selected symbol, displayed $1–20 Leaders and Moving now names, then active $1–20 gainers'}
+            'scope':'Selected symbol, displayed $1–20 Leaders and Moving now names, then active $1–20 gainers. The displayed top ten Leaders can enter beyond the background symbol cap.'}

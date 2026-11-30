@@ -36,7 +36,8 @@ const Discover = (() => {
         const ready=r?.status==='available' && Number.isFinite(r.ratio);
         const detail=ready&&Number.isFinite(r.current?.volume)&&Number.isFinite(r.baseline?.mean_volume)?r.current.volume.toLocaleString('en-US')+' shares ÷ '+
           r.baseline.mean_volume.toLocaleString('en-US',{maximumFractionDigits:2})+' average shares at the same time over '+
-          r.baseline.sample_sessions+' sessions · '+r.current.source:r?.reason;
+          r.baseline.sample_sessions+' sessions · '+r.current.source+
+          (r.baseline.split_actions?.length?' · Historical shares adjusted for '+r.baseline.split_actions.map(a=>a.date+' ('+a.new+' for '+a.old+')').join(', '):''):r?.reason;
         const help=ready?'Five-minute volume relative to the same-clock historical mean':'Five-minute volume comparison unavailable';
         return [ready?r.ratio.toFixed(2)+'×':r?.label||'—',time(r?.current?.as_of),detail||help];
       }

@@ -121,6 +121,8 @@ class TapeBook:
             rv.update(label='No baseline',reason=errors.get('history') or errors.get('loader') or deferred or 'Current volume is observed. The matching 14-session baseline is unavailable.')
         elif baseline['mean_volume']==0:
             rv.update(label='Zero baseline',reason='Mean historical volume in this five-minute window is zero. A ratio is undefined.')
+        if not self.volume_profiles.get(ticker) and (errors.get('history') or errors.get('loader')):
+            rv.update(label='No baseline',reason=errors.get('history') or errors['loader'])
         failed=self.volume_lookup_errors.get(ticker)
         if failed and 0<=now-failed[0]<=75 and rv['status']!='available':
             rv['reason']+=' · Minute-bar lookup: '+failed[1]
@@ -629,7 +631,9 @@ class LiveTape:
             candidates=sorted((r for r in self.book.rows.values() if 0<=now-r['market_at']<=15 and 1<=r['price']<=20),
                               key=lambda r:r.get('chg_pct') or 0,reverse=True)
             names=list(dict.fromkeys(self.displayed_reference_names(now)+[r['ticker'] for r in candidates[:30]]))
-            loader.request(names,target,now)
+            group=(self.scanner_frame or {}).get('one_to_twenty',{}) if 0<=now-self.scanner_frame_at<15 else {}
+            leaders={r['ticker'] for r in group.get('leaders',{}).get('rows',[])[:10]}
+            loader.request(names,target,now,leaders=leaders)
             self.book.deferred_references=loader.deferred
             if not loader.pending:
                 loader.status='idle';await asyncio.sleep(2);continue

@@ -168,6 +168,6 @@ class AggregateWindows:
             'age_seconds':now-end,'window_seconds':300,'source':'Massive A.*',
             'trade_scope':'provider_eligible_aggregate_trades','session_scope':'extended_04_20_ET',
             'session_date':datetime.fromtimestamp(end,ZoneInfo('America/New_York')).date().isoformat(),
-            'adjustment_basis':'unadjusted_no_splits_in_window','method':'same_clock_5m_14_sessions'}
+            'adjustment_basis':'target_session_shares','method':'same_clock_5m_14_sessions'}
         self.aligned_cache[ticker]=result
         return result.copy()
