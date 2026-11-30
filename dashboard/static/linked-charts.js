@@ -106,13 +106,14 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     return imported;
   }
   function refreshDrawings(){
-    const levels=shapesFor().filter(s=>drawingTools[s.kind].level);
+    const levels=shapesFor().filter(s=>isSharedLevel(s.kind));
     const strip=document.getElementById('shared-levels');
     if(strip){
       strip.hidden=!levels.length;
       strip.textContent=levels.length?ticker+' levels · '+levels.map(s=>{
         const price=s.anchors[0].price;
-        return drawingTools[s.kind].name+' $'+price.toFixed(price<1?4:2);
+        const tool=drawingTools[s.kind];
+        return (tool.label||tool.name)+' $'+price.toFixed(price<1?4:2);
       }).join('  ·  '):'';
     }
     for(const pane of panes)pane.drawings.reload();
@@ -128,7 +129,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     const box=document.createElement('section'), heading=document.createElement('div');
     const title=document.createElement('b'), expand=document.createElement('button'), host=document.createElement('div');
     const tf=document.createElement('select'), draw=document.createElement('button'), undo=document.createElement('button');
-    const tools=document.createElement('select');tools.add(new Option('Tools',''));
+    const tools=document.createElement('select');
     tools.setAttribute('aria-label','Drawing tool for pane '+(index+1));
     const hint=document.createElement('small');
     hint.className='drawing-hint';hint.setAttribute('aria-live','polite');
@@ -136,9 +137,9 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     for(const [seconds,label] of chartIntervals)tf.add(new Option(label,String(seconds)));
     tf.value=String(interval);title.textContent='—';
     for(const button of [expand,draw,undo]){button.type='button';button.className='quiet';}
-    expand.textContent='Expand';draw.textContent='Trendline';undo.textContent='Undo'; undo.disabled=true;
+    expand.textContent='Expand';draw.textContent='Draw';undo.textContent='Undo'; undo.disabled=true;
     draw.title='Use the selected drawing tool. Drag an existing line or endpoint to edit it.';
-    undo.title='Remove the newest drawing visible on this pane. Shared levels are removed from all panes.';
+    undo.title='Remove the newest drawing for this ticker from all panes.';
     host.className='linked-canvas';host.tabIndex=-1;
     heading.className='linked-heading';heading.append(title,tf,tools,draw,undo,expand);box.append(heading,host,hint);grid.append(box);
     expand.onclick=()=>{
@@ -151,8 +152,8 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       autoSize:true, layout:{background:{color:'#111a24'},textColor:'#a7b8c8',fontSize:10},
       grid:{vertLines:{color:'#1e2b38'},horzLines:{color:'#24313f'}},
       timeScale:{timeVisible:!daily,secondsVisible:interval===10,borderVisible:false,
-        tickMarkFormatter:t=>chartTime(t,p.interval,true)},
-      localization:{timeFormatter:t=>chartTime(t,p.interval,false)},rightPriceScale:{borderVisible:false}
+        tickMarkFormatter:(t,type)=>p.interval!==86400 && type<=LightweightCharts.TickMarkType.DayOfMonth?sessionOf(t).slice(5):chartTime(t,p.interval,true)},
+      localization:{timeFormatter:t=>p.interval===86400?chartTime(t,p.interval,false):sessionOf(t)+' '+chartTime(t,p.interval,false)},rightPriceScale:{borderVisible:false}
     });
     const candle=chart.addSeries(LightweightCharts.CandlestickSeries,{
       upColor:'#59d5ad',downColor:'#fa8190',wickUpColor:'#59d5ad',wickDownColor:'#fa8190',borderVisible:false,priceLineVisible:false
@@ -171,7 +172,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     return p;
   });
   let ticker='',day='',book, daily=[], revision=0, cancellation,refreshAt=0,source='',baseline=true;
-  let messages={}, lastFrame=null, replay=false;
+  let messages={}, lastFrame=null, replay=false, priorFive=null;
   function resetView(p){
     p.last=null;p.loaded=false;
     p.candle.priceScale().setAutoScale(true);
@@ -232,8 +233,9 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       if(onlyPane && onlyPane!==p)continue;
       const start=bucketOf(book.cutoff,p.interval);
       const intra=reset?rows:rows.slice(lowerBound(rows,start));
+      const sourceRows=reset && priorFive?.length && p.interval>=300 && p.interval<86400?priorFive.concat(intra):intra;
       const bars=p.interval===86400?(reset?daily.concat(dailyCurrent?[dailyCurrent]:[]):(dailyCurrent?[dailyCurrent]:daily.slice(-1))):
-        p.interval===10?intra:groupBars(intra,t=>bucketOf(t,p.interval));
+        p.interval===10?intra:groupBars(sourceRows,t=>bucketOf(t,p.interval));
       show(bars,p,reset);
     }
   }
@@ -249,6 +251,12 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       if(!res.ok)throw Error('HTTP '+res.status);
       const data=await res.json();
       if(token!==revision || data.symbol!==ticker || data.session!==day)return;
+      if(period==='prior5m'){
+        priorFive=data.bars;
+        messages[period]=priorFive.length?'5m and longer intraday charts from '+sessionOf(priorFive[0][0])+' · Drag right for older bars':'No prior 5m bars returned for the last 30 calendar days';
+        for(const pane of panes)if(pane.interval>=300 && pane.interval<86400)render(true,pane);
+        labels();return;
+      }
       if(period==='daily')daily=data.bars;
       else if(data.cutoff>=book.cutoff)book.seed(data.bars,data.cutoff);
       else return;
@@ -261,7 +269,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
   }
   function select(symbol,session=sessionOf(Date.now()/1000),isReplay=false){
     cancellation?.abort(); cancellation=new AbortController();revision++;
-    ticker=symbol;day=session;book=new ChartBook(day);daily=[];completed=[];dailyCurrent=null;replay=isReplay;lastFrame=null;baseline=true;
+    ticker=symbol;day=session;book=new ChartBook(day);daily=[];priorFive=null;completed=[];dailyCurrent=null;replay=isReplay;lastFrame=null;baseline=true;
     if(!preferencesRead){
       const saved=read('intervals',[]);
       if(Array.isArray(saved))panes.forEach((p,i)=>{if(chartIntervals.has(saved[i]))setIntervalForPane(p,saved[i]);});
@@ -272,13 +280,13 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     status.textContent='Waiting for selected trades'; timing.textContent='';
     messages=replay?{history:'Recorded scanner frames'}:{intraday:'Loading intraday history',daily:'Loading daily history'};labels();
     refreshAt=Date.now()+180000;
-    if(!replay){load('intraday',revision);load('daily',revision);}
+    if(!replay){load('intraday',revision);load('daily',revision);load('prior5m',revision);}
   }
   function observe(frame){
     if(!ticker)return;
     const session=sessionOf(frame.preview_now||frame.sent_at||Date.now()/1000);
     if(session!==day || Boolean(frame.preview)!==replay)select(ticker,session,Boolean(frame.preview));
-    if(!replay && Date.now()>refreshAt){refreshAt=Date.now()+180000;load('intraday',revision);if(!daily.length)load('daily',revision);}
+    if(!replay && Date.now()>refreshAt){refreshAt=Date.now()+180000;load('intraday',revision);if(!daily.length)load('daily',revision);if(priorFive===null)load('prior5m',revision);}
     if(source && frame.chart_generation && frame.chart_generation!==source)select(ticker,session,replay);
     source=frame.chart_generation;
     if(frame.selected?.ticker!==ticker)return;

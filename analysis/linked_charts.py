@@ -15,6 +15,10 @@ def _history(symbol, day, period, cutoff):
         span = "1/day"
         start = day - timedelta(days=240)
         end = day - timedelta(days=1)
+    elif period == "prior5m":
+        span = "5/minute"
+        start = day - timedelta(days=30)
+        end = day - timedelta(days=1)
     else:
         span = "10/second"
         start = int(datetime.combine(day, datetime.min.time(), ET).replace(hour=4).timestamp()) * 1000
@@ -29,6 +33,10 @@ def _history(symbol, day, period, cutoff):
             ts = datetime.fromtimestamp(ts, ET).date().isoformat()
             if ts >= day.isoformat():
                 continue
+        elif period == "prior5m":
+            stamp = datetime.fromtimestamp(ts, ET)
+            if not start <= stamp.date() <= end or not 4 <= stamp.hour < 20:
+                continue
         elif r["t"] < start or ts + 10 > cutoff:
             continue
         result.append([ts, r["o"], r["h"], r["l"], r["c"], r["v"]])
@@ -39,7 +47,7 @@ slots = asyncio.Semaphore(4)
 
 
 async def chart_history(symbol, period, now=None):
-    if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol) or period not in ("intraday", "daily"):
+    if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol) or period not in ("intraday", "daily", "prior5m"):
         raise ValueError("Invalid symbol or period")
     now = now or datetime.now(ET)
     day = now.date()
