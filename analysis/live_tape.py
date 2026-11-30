@@ -73,6 +73,9 @@ class TapeBook:
         self.trade_sequence = {}
         self.filtered_conditions = 0
         self.volume_state = {}
+        self.snapshot_volumes = {}
+        self.security_types = {}
+        self.etf_symbols = set()
         self.focus = ScannerFocus()
         self.aggregate_windows = AggregateWindows()
         self.observed_highs = {}
@@ -87,10 +90,16 @@ class TapeBook:
 
     def apply_references(self,result):
         ticker=result['ticker']
-        self.float_references[ticker]=result.get('float')
+        if result.get('float') or ticker not in self.float_references:
+            self.float_references[ticker]=result.get('float')
+        if result.get('security_type'):
+            self.security_types[ticker]=result['security_type']
         self.market_caps[ticker]=result.get('market_cap')
         self.volume_profiles[ticker]=result.get('history')
         self.reference_errors[ticker]=result.get('errors',{})
+
+    def security_type(self,ticker):
+        return self.security_types.get(ticker) or ('ETF' if ticker in self.etf_symbols else None)
 
     def reference_context(self,ticker,now):
         current=self.aggregate_windows.aligned_reading(ticker,now)
@@ -115,7 +124,14 @@ class TapeBook:
         failed=self.volume_lookup_errors.get(ticker)
         if failed and 0<=now-failed[0]<=75 and rv['status']!='available':
             rv['reason']+=' · Minute-bar lookup: '+failed[1]
-        return {'float_reference':float_reading(self.float_references.get(ticker),now),
+        f=float_reading(self.float_references.get(ticker),now)
+        kind=self.security_type(ticker)
+        if kind=='ETF':
+            f={'status':'not_applicable','label':'ETF · N/A','reason':'ETF shares; the common-stock free-float measure does not apply',
+               'source':'Massive ticker classification','qualifies_under_20m':None}
+        elif f['status']=='unavailable' and errors.get('float'):
+            f['reason']=errors['float']
+        return {'security_type':kind,'float_reference':f,
                 'rvol_5m':rv,'reference_errors':dict(self.reference_errors.get(ticker,{})),
                 'inputs_observed_at':now}
 
@@ -290,10 +306,15 @@ class TapeBook:
         return True
 
     def with_volume(self, r, now):
-        vol=self.volume_state.get(r['ticker']) or {}
-        if not vol or datetime.fromtimestamp(vol['market_at'],ET).date().isoformat()!=self.session:
+        ticker=r['ticker']
+        vol=self.volume_state.get(ticker) or {}
+        fallback=self.snapshot_volumes.get(ticker)
+        if fallback and fallback['minute_start']>vol.get('market_at',0):
+            vol=fallback
+        if vol and _session_minute(int(vol['market_at']//60))!=_session_minute(int(now//60)):
             vol={}
         return {**r,'volume':vol.get('value'),'volume_market_at':vol.get('market_at'),
+                'volume_source':vol.get('source','Massive live aggregate') if vol else None,
                 'volume_5m':self.aggregate_windows.reading(r['ticker'],now),
                 **self.reference_context(r['ticker'],now)}
 
@@ -449,10 +470,16 @@ class LiveTape:
             now = time.time()
             session = datetime.fromtimestamp(now, ET).date().isoformat()
             bars = dict(self.book.day_bars) if self.book.day_bar_session == session else {}
+            volumes={}
             for record in rows:
                 ticker = record.get('ticker')
                 minute = record.get('min') or {}
                 start, close, prior = finite(minute.get('t')), finite(minute.get('c')), prev.get(ticker)
+                updated=finite(record.get('updated'))
+                day_volume=finite((record.get('day') or {}).get('v'))
+                if ticker and start and updated and 0<start/1000<=updated/1e9<=now and day_volume is not None and day_volume>=0:
+                    if _session_minute(int(start//60000))==session and _session_minute(int(updated//60_000_000_000))==session:
+                        volumes[ticker]={'market_at':updated/1e9,'minute_start':start/1000,'value':day_volume,'source':'Massive snapshot day volume'}
                 if not (ticker and start and close and close > 0 and prior and prior > 0):
                     continue
                 # Minute windows may be partial. Use their start as a conservative price timestamp.
@@ -463,6 +490,7 @@ class LiveTape:
                     continue
                 bars[ticker] = dict(ticker=ticker, price=close, market_at=stamp, chg_pct=(close/prior-1)*100,
                                     price_kind='Minute snapshot', move_1m=None, move_5m=None)
+            self.book.snapshot_volumes=volumes
             self.book.day_bars, self.book.day_bar_session = bars, session
             self.book.previous_close={k:v for k,v in prev.items() if v and v>0}
             self.book.previous_close_session=datetime.fromtimestamp(time.time(),ET).date().isoformat()
@@ -515,6 +543,15 @@ class LiveTape:
             except Exception as exc:
                 focus.company_catalog = {**focus.company_catalog, 'status':'unavailable', 'error':str(exc)}
                 delay = 300
+            try:
+                rows=await asyncio.to_thread(self.scanner_loader.provider.pages,
+                    'https://api.massive.com/v3/reference/tickers?market=stocks&locale=us&active=true&type=ETF&limit=1000')
+                symbols={r['ticker'] for r in rows if r.get('type')=='ETF' and r.get('ticker')}
+                if not symbols:raise ValueError('Empty ETF catalog')
+                self.book.etf_symbols=symbols
+            except Exception as exc:
+                log.warning('ETF classification refresh unavailable: %s',exc)
+                delay=min(delay,300)
             await asyncio.sleep(delay)
 
     async def load_selected_news(self):

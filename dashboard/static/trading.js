@@ -305,7 +305,9 @@ if(typeof document!=='undefined') (()=>{
       const button=document.createElement('button');
       button.type='button';button.dataset.symbol=hit.ticker;button.textContent=hit.ticker;
       tr.insertCell().append(button);tr.insertCell();tr.insertCell();
+      const badge=document.createElement('span');badge.className='etf-tag';badge.textContent='ETF';badge.title='Exchange-traded fund';tr.cells[0].append(badge);
     }
+    tr.cells[0].lastElementChild.hidden=hit.security_type!=='ETF';
     tr.classList.toggle('selected',hit.ticker===selection);
     const signal=tr.cells[1],news=tr.cells[2];
     const signalHtml=price(hit.price)+' · '+pct(hit.move_1m)+'<small>'+et(hit.market_at)+' ET</small>';
@@ -390,7 +392,7 @@ if(typeof document!=='undefined') (()=>{
       const tr=body.rows[index]||body.insertRow();
       tr.className=r.ticker===selection?'selected':'';
       const cells=[
-        `<button data-symbol="${esc(r.ticker)}">${esc(r.ticker)}</button><small>${feed==='alerts'?esc(r.label):basis||(dayRank?'':n(r.chg_pct)?pct(r.chg_pct)+' day':'Day change unavailable')}</small>${held}${continuation}`,
+        `<button data-symbol="${esc(r.ticker)}">${esc(r.ticker)}</button>${contextFor(r).security_type==='ETF'?'<span class="etf-tag" title="Exchange-traded fund">ETF</span>':''}<small>${feed==='alerts'?esc(r.label):basis||(dayRank?'':n(r.chg_pct)?pct(r.chg_pct)+' day':'Day change unavailable')}</small>${held}${continuation}`,
         price(hasTape?r.tape_price:r.price)+detail,
         feed==='volume'?number(r.volume_5m?.volume):pct(r[field])
       ];
@@ -460,10 +462,11 @@ if(typeof document!=='undefined') (()=>{
     $('provider-news').innerHTML=distinct.map(a=>`<p>${a.url?`<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.headline)}</a>`:esc(a.headline)}<small style="display:block;color:var(--muted)">${esc(a.provider)} · ${esc(a.publisher)} · ${esc(a.kind)}<br>Published ${esc(dateTime(a.published_at))} ET · First received ${esc(dateTime(a.first_seen_at))} ET<br>${esc(a.publication_timezone_note)}</small></p>`).join('');
 
     const live=frame?.selected?.ticker===selection?frame.selected:frame?.selected_reference?.ticker===selection?frame.selected_reference:null,f=live?.float_reference,rv=live?.rvol_5m;
-    $('stock-float').textContent=f?.value?number(f.value)+(f.status==='available'?'':' · check'):'Unavailable';
-    $('float-source').textContent=f?.source?`${f.source} · effective ${f.effective_date_raw||'unknown'} · ${f.reason||'dated provider value'}${f.age_warning?' · '+f.age_warning:''}`:'No dated free-float reference';
+    $('focus-etf').hidden=live?.security_type!=='ETF';
+    $('stock-float').textContent=f?.label||(f?.value?number(f.value)+(f.status==='available'?'':' · check'):'Unavailable');
+    $('float-source').textContent=f?.status==='not_applicable'?f.reason:f?.source?`${f.source} · effective ${f.effective_date_raw||'unknown'} · ${f.reason||'dated provider value'}${f.age_warning?' · '+f.age_warning:''}`:f?.reason||'No dated free-float reference';
     const floatValue=f?.metric==='free_float' && ['available','review'].includes(f.status) && f.value>0;
-    $('chart-float').textContent='Free float '+(floatValue?number(f.value)+(f.status==='review'?' · review':'')+' · '+(f.effective_date_raw||'undated'):'—');
+    $('chart-float').textContent='Free float '+(floatValue?number(f.value)+(f.status==='review'?' · review':'')+' · '+(f.effective_date_raw||'undated'):f?.label||'—');
     $('chart-float').title=$('float-source').textContent;
     const cap=frame?.selected_reference?.ticker===selection?frame.selected_reference.market_cap:null;
     $('chart-cap').textContent='Market cap '+(cap?.value>0?(cap.currency?.toUpperCase()==='USD'?'$':'')+number(cap.value)+(cap.currency?.toUpperCase()==='USD'?'':' '+(cap.currency||'currency unavailable')):'—');

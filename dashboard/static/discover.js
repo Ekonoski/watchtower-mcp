@@ -23,8 +23,10 @@ const Discover = (() => {
   function metric(column,row,short,story,now) {
     const f=row.float_reference, v=row.volume_5m, r=row.rvol_5m;
     switch(column) {
-      case 'volume': return [num(row.volume),Number.isFinite(row.volume)?time(row.volume_market_at):'','Cumulative shares in the provider feed'];
+      case 'volume': return [num(row.volume),Number.isFinite(row.volume)?time(row.volume_market_at):'',
+        Number.isFinite(row.volume)?row.volume.toLocaleString('en-US')+' shares · '+(row.volume_source||'Provider cumulative volume'):'Current-session volume unavailable'];
       case 'float':
+        if(f?.status==='not_applicable')return [f.label,'',f.reason];
         if (!f || !['available','review'].includes(f.status) || f.metric!=='free_float')
           return ['—','',f?.reason || 'Dated free float unavailable'];
         return [num(f.value), (f.status==='review'?'Review · ':'')+(f.effective_date_raw||date(f.effective_at)),

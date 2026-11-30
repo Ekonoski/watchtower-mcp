@@ -116,12 +116,24 @@ class Providers:
 
     def load(self,ticker,target,sessions):
         if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker):raise ValueError('Invalid ticker')
-        result={'ticker':ticker,'target_session':target,'float':None,'history':None,'market_cap':None,'errors':{}}
+        result={'ticker':ticker,'target_session':target,'float':None,'history':None,'market_cap':None,'security_type':None,'errors':{}}
         try:
             result['float']=self.load_float(ticker)
         except Exception as exc:result['errors']['float']=str(exc)
         try:
             details=self.get(f'https://api.massive.com/v3/reference/tickers/{ticker}').get('results',{})
+            if details.get('ticker')==ticker:
+                result['security_type']=details.get('type')
+            if result['security_type']=='ETF' and not result['float']:
+                result['float_note']=result['errors'].pop('float',None)
+            if result['security_type']=='CS' and not result['float'] and self.fmp_key:
+                try:
+                    alternate=self.get('https://financialmodelingprep.com/stable/shares-float?'+urlencode({'symbol':ticker}),'fmp')
+                    record=normalize_fmp_float(alternate,ticker,time.time())
+                    record['primary_note']=result['errors'].pop('float',None)
+                    result['float']=record
+                except Exception as exc:
+                    result['errors']['float']=str(result['errors'].get('float',''))+' · FMP: '+str(exc)
             cap=details.get('market_cap')
             if isinstance(cap,(float,int)) and math.isfinite(cap) and cap>0 and details.get('ticker')==ticker:
                 result['market_cap']={'value':cap,'currency':details.get('currency_name'),
@@ -173,6 +185,23 @@ class Providers:
             except Exception as exc:record['alternate_status']='FMP cross-check unavailable: '+str(exc)
         record['checked_at']=time.time()
         return record
+
+
+def normalize_fmp_float(rows,ticker,received_at):
+    records=[]
+    for row in rows:
+        if row.get('symbol')!=ticker:continue
+        try:
+            day=date.fromisoformat(str(row['date'])[:10])
+            value=float(row['floatShares'])
+        except (KeyError,TypeError,ValueError):continue
+        if not math.isfinite(value) or value<=0 or day>datetime.fromtimestamp(received_at,ET).date():continue
+        records.append((day,value))
+    if not records:raise ValueError('No matching dated FMP floatShares')
+    day,value=max(records,key=lambda item:item[0])
+    return {'metric':'free_float','value':value,'source':'FMP floatShares','effective_date_raw':day.isoformat(),
+            'effective_at':datetime.combine(day,datetime.min.time(),timezone.utc).timestamp(),'effective_precision':'day',
+            'received_at':received_at,'checked_at':received_at,'review_reason':'Secondary provider only; corporate actions and float need reconciliation'}
 
 
 def normalize_massive_float(rows,ticker,received_at):
@@ -273,7 +302,7 @@ class ReferenceLoader:
             try:
                 cached=json.loads(path.read_text(encoding='utf-8'))
                 if (cached.get('ticker')==ticker and cached.get('target_session')==target
-                    and 'market_cap' in cached and not cached.get('errors') and 0<=time.time()-cached['retrieved_at']<86400):return cached
+                    and 'security_type' in cached and not cached.get('errors') and 0<=time.time()-cached['retrieved_at']<86400):return cached
             except (ValueError,KeyError,OSError):pass
         if self.sessions is None:self.sessions=self.provider.sessions_before(target)
         result=self.provider.load(ticker,target,self.sessions)
