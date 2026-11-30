@@ -7,12 +7,24 @@ from datetime import datetime,timedelta
 from unittest.mock import patch
 
 from analysis.scanner_reference_data import (ET,Providers,ReferenceLoader,normalize_massive_float,
-    build_profile,baseline_for)
+    build_profile,baseline_for,normalize_fmp_float)
 from analysis.scanner_inputs import AggregateWindows,float_reading
 from analysis.live_tape import TapeBook,LiveTape
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_missing_float_and_etf_are_distinct(self):
+        book=TapeBook();book.etf_symbols={'BEX'}
+        f=book.reference_context('BEX',self.now)
+        self.assertEqual(f['security_type'],'ETF')
+        self.assertEqual(f['float_reference']['status'],'not_applicable')
+        self.assertEqual(book.reference_context('UNKNOWN',self.now)['float_reference']['status'],'unavailable')
+        record=normalize_fmp_float([{'symbol':'ABC','date':'2026-10-30','floatShares':234567}], 'ABC',self.now)
+        self.assertEqual(float_reading(record,self.now)['status'],'review')
+        self.assertIsNone(float_reading(record,self.now)['qualifies_under_20m'])
+        with self.assertRaises(ValueError):
+            normalize_fmp_float([{'symbol':'ABC','date':'2026-10-30','outstandingShares':234567}], 'ABC',self.now)
+
     def test_sparse_rest_window_recovers_after_restart_and_expires(self):
         end=int(datetime(2026,11,2,7,5,tzinfo=ET).timestamp())
         p=Providers('fixture')
@@ -130,7 +142,7 @@ class ReferenceTests(unittest.TestCase):
         loader.pending.pop(0);loader.attempted['AAA']=self.now
         loader.request(['AAA'],self.target,self.now+1);self.assertNotIn('AAA',loader.pending)
         loader.request(['AAA'],self.target,self.now+1801);self.assertIn('AAA',loader.pending)
-        result={'ticker':'AAA','target_session':self.target,'retrieved_at':self.now,'float':{},'history':{},'market_cap':None,'errors':{}}
+        result={'ticker':'AAA','target_session':self.target,'retrieved_at':self.now,'float':{},'history':{},'market_cap':None,'security_type':'CS','errors':{}}
         scratch=Path(__file__).resolve().parents[1]/'tmp'
         scratch.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as folder,patch('analysis.scanner_reference_data.time.time',return_value=self.now+1):
@@ -210,6 +222,19 @@ class ReferenceTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_day_volume_recovers_without_a_new_symbol_print(self):
+        end=datetime(2026,11,30,16,39,tzinfo=ET).timestamp();stream=LiveTape()
+        real={'ticker':'BEC','prevDay':{'c':8},'min':{'c':9,'t':(end-60)*1000,'av':49337},
+              'day':{'v':49597},'updated':int(end*1e9)}
+        with patch('requests.get') as response,patch('analysis.live_tape.time.time',return_value=end+600):
+            response.return_value.json.return_value={'tickers':[real]}
+            await stream.seed_references('fixture')
+        book=stream.book;row=book.with_volume(book.day_bars['BEC'],end+600)
+        self.assertEqual((row['volume'],row['volume_market_at']),(49597,end))
+        book.volume_state['BEC']={'value':50000,'market_at':end+599}
+        self.assertEqual(book.with_volume(row,end+600)['volume'],50000)
+        self.assertIsNone(book.with_volume(row,end+86400)['volume'])
+
     async def test_background_worker_applies_result_and_stops(self):
         import time
         now=time.time();target=datetime.fromtimestamp(now,ET).date().isoformat()
