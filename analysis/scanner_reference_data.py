@@ -93,12 +93,16 @@ class Providers:
 
     def load(self,ticker,target,sessions):
         if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker):raise ValueError('Invalid ticker')
-        result={'ticker':ticker,'target_session':target,'float':None,'history':None,'errors':{}}
+        result={'ticker':ticker,'target_session':target,'float':None,'history':None,'market_cap':None,'errors':{}}
         try:
             result['float']=self.load_float(ticker)
         except Exception as exc:result['errors']['float']=str(exc)
         try:
             details=self.get(f'https://api.massive.com/v3/reference/tickers/{ticker}').get('results',{})
+            cap=details.get('market_cap')
+            if isinstance(cap,(float,int)) and math.isfinite(cap) and cap>0 and details.get('ticker')==ticker:
+                result['market_cap']={'value':cap,'currency':details.get('currency_name'),
+                                      'source':'Massive ticker overview','checked_at':time.time()}
             listed=details.get('list_date')
             if not listed or listed>sessions[0]:raise RuntimeError('Listing history does not cover all 14 baseline sessions')
             splits=self.pages('https://api.massive.com/v3/reference/splits?'+urlencode({'ticker':ticker,'execution_date.gte':sessions[0],'execution_date.lte':target,'limit':1000}))
@@ -245,7 +249,7 @@ class ReferenceLoader:
             try:
                 cached=json.loads(path.read_text(encoding='utf-8'))
                 if (cached.get('ticker')==ticker and cached.get('target_session')==target
-                    and not cached.get('errors') and 0<=time.time()-cached['retrieved_at']<86400):return cached
+                    and 'market_cap' in cached and not cached.get('errors') and 0<=time.time()-cached['retrieved_at']<86400):return cached
             except (ValueError,KeyError,OSError):pass
         if self.sessions is None:self.sessions=self.provider.sessions_before(target)
         result=self.provider.load(ticker,target,self.sessions)

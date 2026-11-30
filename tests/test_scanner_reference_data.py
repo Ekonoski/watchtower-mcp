@@ -71,10 +71,15 @@ class ReferenceTests(unittest.TestCase):
     def test_split_rejects_history_without_discarding_float(self):
         p=Providers('fixture')
         with patch.object(p,'load_float',return_value={'value':100}), \
-             patch.object(p,'get',return_value={'results':{'list_date':'2020-01-01'}}), \
+             patch.object(p,'get',return_value={'results':{'ticker':'TEST','list_date':'2020-01-01',
+                                                           'market_cap':123456,'currency_name':'usd'}}), \
              patch.object(p,'pages',return_value=[{'execution_date':'2026-10-20'}]):
             result=p.load('TEST',self.target,self.sessions)
         self.assertEqual(result['float']['value'],100)
+        book=TapeBook()
+        book.apply_references(result)
+        self.assertEqual(book.market_caps['TEST']['value'],123456)
+        self.assertEqual(book.market_caps['TEST']['currency'],'usd')
         self.assertIsNone(result['history'])
         self.assertIn('Split',result['errors']['history'])
 
@@ -101,7 +106,7 @@ class ReferenceTests(unittest.TestCase):
         loader.pending.pop(0);loader.attempted['AAA']=self.now
         loader.request(['AAA'],self.target,self.now+1);self.assertNotIn('AAA',loader.pending)
         loader.request(['AAA'],self.target,self.now+1801);self.assertIn('AAA',loader.pending)
-        result={'ticker':'AAA','target_session':self.target,'retrieved_at':self.now,'float':{},'history':{},'errors':{}}
+        result={'ticker':'AAA','target_session':self.target,'retrieved_at':self.now,'float':{},'history':{},'market_cap':None,'errors':{}}
         scratch=Path(__file__).resolve().parents[1]/'tmp'
         scratch.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as folder,patch('analysis.scanner_reference_data.time.time',return_value=self.now+1):

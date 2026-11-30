@@ -198,7 +198,7 @@ function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes,selection
   });
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&(armed||drag))cancel();});
   function eventAnchor(e){
-    if(!e.point)return null;
+    if(!e.point || (e.paneIndex!=null && e.paneIndex!==0))return null;
     return e.time!==undefined?chartAnchor(e.time,candle.coordinateToPrice(e.point.y)):anchorAt(e.point.x,e.point.y);
   }
   chart.subscribeCrosshairMove(e=>{if(armed){cursor=eventAnchor(e);repaint();}});
