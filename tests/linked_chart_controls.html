@@ -162,7 +162,33 @@
       const image=c.getContext('2d').getImageData(Math.round(x*ratio)-1,Math.round(y*ratio)-2,3,5).data;
       assert(image.some((v,j)=>j%4===0&&v>190&&image[j+1]>150&&image[j+2]<145&&image[j+3]>120),'Wrong daily trend price after trading gap on pane '+i);
     }
-    result.textContent='PASS · All eight tools painted on four timeframes. Shared daily trend price agrees after a trading gap. Horizontal line and ray geometry, ticker round-trip, undo, automatic scaling, legacy import, and future rays.';
+    undo.click();await frames();
+    pick(0,'horizontalRay');created[0].click({time:t+420,point:{y:85}});
+    pick(3,'trend');created[3].click({time:day,point:{y:32}});
+    created[3].click({time:'2026-12-01',point:{y:45}});await frames();
+    const records=()=>JSON.parse(localStorage.getItem(key));
+    const originals=records(),host=first.querySelector('.linked-canvas');
+    assert(originals.length===2&&levels.hidden,'Ray still listed or drawing count incorrect');
+    // Synthetic pointer events use the real hit testing/drag handlers. The browser
+    // only grants native capture to a real pointer; stub capture for this fixture.
+    host.setPointerCapture=()=>{};
+    const rect=host.getBoundingClientRect(),x=chart.timeScale().timeToCoordinate(t+720);
+    const y=created[0].candle.priceToCoordinate(originals[0].anchors[0].price);
+    const pointer=(type,dy=0)=>host.dispatchEvent(new PointerEvent(type,{bubbles:true,
+      isPrimary:true,pointerId:1,button:0,clientX:rect.x+x,clientY:rect.y+y+dy}));
+    pointer('pointerdown');pointer('pointermove',12);pointer('pointerup',12);
+    assert(records()[0].anchors[0].price!==originals[0].anchors[0].price,'Older ray did not move');
+    undo.click();assert(JSON.stringify(records())===JSON.stringify(originals),'Undo move removed the daily trend');
+    pointer('pointerdown');pointer('pointerup');
+    const remove=sections[2].querySelector('button[title^="Click a drawing"]');
+    assert(!remove.disabled,'Clicking older ray did not select it');
+    remove.click();
+    assert(JSON.stringify(records())===JSON.stringify([originals[1]]),'Delete affected newer daily trend');
+    undo.click();assert(JSON.stringify(records())===JSON.stringify(originals),'Undo did not restore exact ray');
+    pointer('pointerdown');pointer('pointerup');
+    host.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}));
+    assert(records().length===1&&records()[0].id===originals[1].id,'Keyboard deleted wrong drawing');
+    result.textContent='PASS · All eight tools, shared trend pricing, ticker persistence, older-ray selection, undo move, delete selected, undo delete, keyboard delete, and ray label removal.';
     localStorage.removeItem(key);localStorage.removeItem('wt.chart.v1:'+user+':intervals');
   }catch(e){result.textContent='FAIL · '+e.stack;}
 })();

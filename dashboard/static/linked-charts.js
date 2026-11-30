@@ -87,6 +87,19 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     catch{unsaved.set(key,value);document.getElementById('drawing-storage').textContent='Browser storage unavailable. Changes last for this tab only.';}
   }
   const drawingTag=()=>(replay?'replay-drawings:':'drawings:')+ticker;
+  const histories=new Map();
+  let selectedDrawing=null;
+  const historyKey=()=>storageKey(drawingTag());
+  const selection={
+    get id(){return selectedDrawing;},
+    set(id){
+      if(id===selectedDrawing)return;
+      selectedDrawing=id;
+      for(const pane of panes)pane.drawings.updateControls();
+    },
+    canUndo:()=>Boolean(histories.get(historyKey())?.length),
+    undo:undoDrawing
+  };
   function shapesFor(){
     const saved=read(drawingTag(),null);
     if(Array.isArray(saved))return saved.filter(s=>s && Object.hasOwn(drawingTools,s.kind) &&
@@ -106,7 +119,8 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     return imported;
   }
   function refreshDrawings(){
-    const levels=shapesFor().filter(s=>isSharedLevel(s.kind));
+    const shapes=shapesFor(),levels=shapes.filter(s=>drawingTools[s.kind].level);
+    if(!shapes.some(s=>s.id===selectedDrawing))selectedDrawing=null;
     const strip=document.getElementById('shared-levels');
     if(strip){
       strip.hidden=!levels.length;
@@ -121,27 +135,44 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
   function writeShape(id,shape){
     if(!ticker)return;
     const shapes=shapesFor(),index=shapes.findIndex(s=>s.id===id);
+    if(index<0 && !shape)return;
+    const key=historyKey(),history=histories.get(key)||[];
+    history.push({id,index,before:shapes[index]||null,after:shape});
+    if(history.length>64)history.shift();
+    histories.set(key,history);
     if(index<0 && shape)shapes.push(shape);
     if(index>=0){if(shape)shapes[index]=shape;else shapes.splice(index,1);}
     save(drawingTag(),shapes);refreshDrawings();
+  }
+  function undoDrawing(){
+    const history=histories.get(historyKey()),edit=history?.pop();
+    if(!edit)return;
+    const shapes=shapesFor(),index=shapes.findIndex(s=>s.id===edit.id);
+    if(JSON.stringify(shapes[index]||null)===JSON.stringify(edit.after)){
+      if(index>=0)shapes.splice(index,1);
+      if(edit.before)shapes.splice(edit.index,0,edit.before);
+      save(drawingTag(),shapes);
+    }else{history.length=0;}
+    refreshDrawings();
   }
   const panes=[60,10,300,86400].map((interval,index)=>{
     const box=document.createElement('section'), heading=document.createElement('div');
     const title=document.createElement('b'), expand=document.createElement('button'), host=document.createElement('div');
     const tf=document.createElement('select'), draw=document.createElement('button'), undo=document.createElement('button');
-    const tools=document.createElement('select');
+    const remove=document.createElement('button'),tools=document.createElement('select');
     tools.setAttribute('aria-label','Drawing tool for pane '+(index+1));
     const hint=document.createElement('small');
     hint.className='drawing-hint';hint.setAttribute('aria-live','polite');
     tf.setAttribute('aria-label','Timeframe for pane '+(index+1));
     for(const [seconds,label] of chartIntervals)tf.add(new Option(label,String(seconds)));
     tf.value=String(interval);title.textContent='—';
-    for(const button of [expand,draw,undo]){button.type='button';button.className='quiet';}
+    for(const button of [expand,draw,undo,remove]){button.type='button';button.className='quiet';}
     expand.textContent='Expand';draw.textContent='Draw';undo.textContent='Undo'; undo.disabled=true;
     draw.title='Use the selected drawing tool. Drag an existing line or endpoint to edit it.';
-    undo.title='Remove the newest drawing for this ticker from all panes.';
+    undo.title='Undo your last drawing change for this ticker in this tab.';
+    remove.textContent='Delete';remove.title='Click a drawing to select it, then delete it from all panes.';remove.disabled=true;
     host.className='linked-canvas';host.tabIndex=-1;
-    heading.className='linked-heading';heading.append(title,tf,tools,draw,undo,expand);box.append(heading,host,hint);grid.append(box);
+    heading.className='linked-heading';heading.append(title,tf,tools,draw,undo,remove,expand);box.append(heading,host,hint);grid.append(box);
     expand.onclick=()=>{
       const large=box.classList.toggle('expanded');
       for (const sibling of grid.children) if(sibling!==box)sibling.hidden=large;
@@ -163,7 +194,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     volume.priceScale().applyOptions({scaleMargins:{top:.84,bottom:0}});
     const p={interval,chart,candle,volume,title,tf,host,box,expand,last:null,times:[]};
     expand.setAttribute('aria-label','Expand '+chartIntervals.get(interval)+' chart');
-    p.drawings=installTrendlines(p,{draw,tools,undo,hint},shapesFor,writeShape,sourceTimes);
+    p.drawings=installTrendlines(p,{draw,tools,undo,remove,hint},shapesFor,writeShape,sourceTimes,selection);
     tf.onchange=()=>{
       setIntervalForPane(p,Number(tf.value));
       save('intervals',panes.map(pane=>pane.interval));
@@ -203,6 +234,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     resetView(p);p.drawings.reload();
   }
   window.addEventListener('storage',e=>{
+    if(e.key)histories.delete(e.key);else histories.clear();
     if(ticker && (!e.key || e.key===storageKey(drawingTag())))refreshDrawings();
   });
   const ohlc = ([time,open,high,low,close])=>({time,open,high,low,close});
@@ -292,6 +324,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
   function select(symbol,session=sessionOf(Date.now()/1000),isReplay=false){
     cancellation?.abort(); cancellation=new AbortController();revision++;
     otherAxes.clear();
+    selectedDrawing=null;
     ticker=symbol;day=session;book=new ChartBook(day);daily=[];priorFive=null;completed=[];dailyCurrent=null;replay=isReplay;lastFrame=null;baseline=true;
     if(!preferencesRead){
       const saved=read('intervals',[]);
