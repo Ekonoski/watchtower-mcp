@@ -12,6 +12,14 @@ const Discover = (() => {
   const date = seconds => Number.isFinite(seconds) ? dateET.format(seconds*1000) : '';
   const time = seconds => Number.isFinite(seconds) ? atET.format(seconds*1000)+' ET' : '';
   const num = value => Number.isFinite(value) ? formatNumber.format(value) : '—';
+  function newsAge(story,now){
+    if(!Number.isFinite(story?.published_at)||!Number.isFinite(now))return null;
+    const age=now-story.published_at;
+    if(!Number.isFinite(age)||age<0||age>86400)return null;
+    const minutes=Math.floor(age/60);
+    return {band:age<7200?'fresh':age<43200?'recent':'older',
+      label:minutes===0?'<1m':minutes<60?minutes+'m':Math.floor(minutes/60)+'h '+(minutes%60)+'m'};
+  }
   function metric(column,row,short,story,now) {
     const f=row.float_reference, v=row.volume_5m, r=row.rvol_5m;
     switch(column) {
@@ -30,8 +38,10 @@ const Discover = (() => {
       case 'shortVol': return [short?.reported_volume>0 && Number.isFinite(short.short_volume)?
         (100*short.short_volume/short.reported_volume).toFixed(1)+'%':'—',short?.volume_date || '',
         short?.error || short?.volume_error || 'Short shares / total shares in the FINRA consolidated daily file'];
-      case 'news': return story && now-story.published_at<=86400 && story.published_at<=now?
-        ['Headline',time(story.published_at),story.headline]:['—','','No matched headline in the available feed'];
+      case 'news': {
+        const age=newsAge(story,now);
+        return age?[age.label,time(story.published_at),story.headline,age.band]:['—','','No matched headline in the available feed'];
+      }
     }
   }
   function create({select,repaint}) {
@@ -185,6 +195,6 @@ const Discover = (() => {
       initialView:(popped && params.get('view'))||prefs.view,initialBand:(popped && params.get('band'))||prefs.band,
       initialDirection:prefs.direction};
   }
-  return {create,metric};
+  return {create,metric,newsAge};
 })();
 if(typeof module!=='undefined')module.exports=Discover;

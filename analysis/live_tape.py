@@ -78,12 +78,14 @@ class TapeBook:
         self.observed_highs = {}
         self.high_references = {}
         self.float_references = {}
+        self.market_caps = {}
         self.volume_profiles = {}
         self.reference_errors = {}
 
     def apply_references(self,result):
         ticker=result['ticker']
         self.float_references[ticker]=result.get('float')
+        self.market_caps[ticker]=result.get('market_cap')
         self.volume_profiles[ticker]=result.get('history')
         self.reference_errors[ticker]=result.get('errors',{})
 
@@ -649,7 +651,8 @@ class LiveTape:
         result.update(state=self.state,reason=self.reason,enabled=self.enabled(),
                       market_news_revision=self.market_news.revision if self.market_news else None,
                       recording=self.journal.status() if self.journal else {'state':'not started'},
-                      selected_reference={'ticker':selected,**self.book.reference_context(selected,time.time())} if selected else None,
+                      selected_reference={'ticker':selected,'market_cap':self.book.market_caps.get(selected),
+                                          **self.book.reference_context(selected,time.time())} if selected else None,
                       reference_status=self.reference_status,reference_at=self.reference_at,
                       scanner_reference_status=self.scanner_loader.diagnostics() if self.scanner_loader else {'status':'not started'},
                       float_catalog_status=self.float_catalog_status,

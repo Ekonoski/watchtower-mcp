@@ -16,4 +16,17 @@ const sparse=[t+90,6,6,6,6,20];b.observe([next,sparse]);
 assert.equal(b.bars().length,3);
 assert.equal(b.observe([[Date.parse('2026-12-01T20:10:00-05:00')/1000,8,8,8,8,1]]),null);
 console.log('Linked chart OHLCV, sparse buckets, repeated snapshots, and backfill overlap passed.');
+const {studyStep,studyPoints}=require('../dashboard/static/linked-charts.js');
+let state;
+for(let i=1;i<=34;i++){
+  state=studyStep(state,10);
+  const [fast,slow,hist,macd,signal]=studyPoints(state,i);
+  assert.equal(fast.value,i>=8?10:undefined);assert.equal(slow.value,i>=21?10:undefined);
+  assert.equal(macd.value,i>=26?0:undefined);assert.equal(signal.value,i>=34?0:undefined);
+  assert.equal(hist.value,i>=34?0:undefined);
+}
+const jump=studyStep(state,11);
+assert.equal(jump.fast,10+2/9);assert.equal(jump.slow,10+2/22);
+assert.ok(Math.abs(jump.macd-(2/13-2/27))<1e-12);
+assert.equal(jump.signal,jump.macd/5);
 

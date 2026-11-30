@@ -62,7 +62,23 @@ class ChartBook {
   }
 }
 
-if(typeof module!=='undefined') module.exports={groupBars,ChartBook,bucketOf};
+// Advance from the last completed candle. Intrabar revisions replace the current state.
+function studyStep(previous,close){
+  const ema=(value,last,period)=>last==null?value:last+2/(period+1)*(value-last);
+  const count=(previous?.count||0)+1;
+  const fast=ema(close,previous?.fast,8),slow=ema(close,previous?.slow,21);
+  const short=ema(close,previous?.short,12),long=ema(close,previous?.long,26);
+  const macd=short-long;
+  const signal=count>=26?ema(macd,previous?.signal,9):null;
+  return {count,fast,slow,short,long,macd,signal};
+}
+function studyPoints(state,time){
+  const point=(min,value)=>state.count>=min?{time,value}:{time};
+  const histogram=point(34,state.macd-state.signal);
+  if(histogram.value!==undefined)histogram.color=histogram.value>=0?'#28d893':'#ff5967';
+  return [point(8,state.fast),point(21,state.slow),histogram,point(26,state.macd),point(34,state.signal)];
+}
+if(typeof module!=='undefined') module.exports={groupBars,ChartBook,bucketOf,studyStep,studyPoints};
 const chartIntervals=new Map([[10,'10s'],[30,'30s'],[60,'1m'],[120,'2m'],[300,'5m'],[900,'15m'],[1800,'30m'],[3600,'1h'],[86400,'1D']]);
 function chartTime(value,interval,axis){
   if(interval!==86400)return clockOf(value).slice(0,axis && interval>=60?5:8);
@@ -187,12 +203,18 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       localization:{timeFormatter:t=>p.interval===86400?chartTime(t,p.interval,false):sessionOf(t)+' '+chartTime(t,p.interval,false)},rightPriceScale:{borderVisible:false}
     });
     const candle=chart.addSeries(LightweightCharts.CandlestickSeries,{
-      upColor:'#59d5ad',downColor:'#fa8190',wickUpColor:'#59d5ad',wickDownColor:'#fa8190',borderVisible:false,priceLineVisible:false
+      upColor:'#16ed94',downColor:'#ff445c',wickUpColor:'#16ed94',wickDownColor:'#ff445c',borderVisible:false,priceLineVisible:false
     });
     candle.priceScale().applyOptions({scaleMargins:{top:.08,bottom:.24}});
     const volume=chart.addSeries(LightweightCharts.HistogramSeries,{priceScaleId:'v',priceFormat:{type:'volume'},priceLineVisible:false,lastValueVisible:false});
     volume.priceScale().applyOptions({scaleMargins:{top:.84,bottom:0}});
-    const p={interval,chart,candle,volume,title,tf,host,box,expand,last:null,times:[]};
+    const studyStyle={lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,lineWidth:1};
+    const line=(color,pane)=>chart.addSeries(LightweightCharts.LineSeries,{...studyStyle,color},pane);
+    const studies=[line('#55d8ff',0),line('#ffd06e',0),
+      chart.addSeries(LightweightCharts.HistogramSeries,{...studyStyle,priceFormat:{type:'price',precision:4,minMove:.0001}},1),
+      line('#55d8ff',1),line('#ffd06e',1)];
+    chart.panes()[0].setStretchFactor(3.5);
+    const p={interval,chart,candle,volume,studies,title,tf,host,box,expand,last:null,times:[]};
     expand.setAttribute('aria-label','Expand '+chartIntervals.get(interval)+' chart');
     p.drawings=installTrendlines(p,{draw,tools,undo,remove,hint},shapesFor,writeShape,sourceTimes,selection);
     tf.onchange=()=>{
@@ -238,7 +260,13 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     if(ticker && (!e.key || e.key===storageKey(drawingTag())))refreshDrawings();
   });
   const ohlc = ([time,open,high,low,close])=>({time,open,high,low,close});
-  const vol = ([time,open,,,close,value])=>({time,value,color:close>=open?'#326957':'#79434b'});
+  const vol = ([time,open,,,close,value])=>({time,value,color:close>=open?'#27976b':'#c14a59'});
+  function advanceStudies(p,row){
+    if(p.studyTime!==row[0])p.previousStudy=p.currentStudy;
+    p.studyTime=row[0];
+    p.currentStudy=studyStep(p.previousStudy,row[4]);
+    return studyPoints(p.currentStudy,row[0]);
+  }
   function show(rows,p,reset) {
     const latest=rows.at(-1);
     if(latest){
@@ -250,6 +278,10 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     }
     if(reset || !p.last){
       p.candle.setData(rows.map(ohlc));p.volume.setData(rows.map(vol));
+      p.previousStudy=null;p.currentStudy=null;p.studyTime=null;
+      const data=p.studies.map(()=>[]);
+      for(const row of rows)advanceStudies(p,row).forEach((point,i)=>data[i].push(point));
+      p.studies.forEach((series,i)=>series.setData(data[i]));
       p.times=rows.map(r=>intradayTime(r[0]));
       if(rows.length && (!p.last || (reset && !p.loaded)))p.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,rows.length-55)-1,to:rows.length+8});
     }else{
@@ -258,6 +290,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
           for(const r of rows.slice(i)){
             if(r[0]<p.last[0] || (r[0]===p.last[0] && r.every((v,j)=>v===p.last[j])))continue;
             p.candle.update(ohlc(r));p.volume.update(vol(r));
+            advanceStudies(p,r).forEach((point,j)=>p.studies[j].update(point));
             const time=intradayTime(r[0]);
             if(time>p.times.at(-1))p.times.push(time);
           }

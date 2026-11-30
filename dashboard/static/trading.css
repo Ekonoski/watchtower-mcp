@@ -34,6 +34,17 @@
 #movers tr.selected td:first-child{background:#1a2c40}
 #movers th:first-child{z-index:3}
 #movers td.missing{color:var(--muted)}
+.news-age{display:inline-block;padding:2px 6px;border-radius:4px;font-weight:700}
+.news-age.fresh{background:#9d2036;color:#fff}
+.news-age.recent{background:#fb9848;color:#231509}
+.news-age.older{background:#f5d66a;color:#292310}
+#recent-body .news-stamp.fresh{color:#ff8b99}
+#recent-body .news-stamp.recent{color:#fb9848}
+#recent-body .news-stamp.older{color:#f5d66a}
+.study-legend{display:flex;flex-wrap:wrap;gap:4px 12px;padding:5px 10px;color:var(--muted);font-size:11px}
+.study-fast{color:#55d8ff}.study-slow{color:#ffd06e}
+.linked-grid .linked-canvas{height:clamp(230px,28vh,390px)}
+.linked-grid .expanded .linked-canvas{height:clamp(390px,56vh,740px)}
 @media(min-width:1000px){
  body[data-layout="scan"] .workspace{grid-template-columns:minmax(480px,1.55fr) minmax(350px,1fr)}
  body[data-layout="chart"] .workspace{grid-template-columns:minmax(250px,.62fr) minmax(520px,1.8fr)}
