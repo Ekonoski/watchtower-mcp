@@ -18,7 +18,19 @@ function frameTiming(frame, receivedWallMs, receivedMonoMs, callbackMonoMs) {
     selected_event_age_ms:valid(frame.selected?.market_at)?receivedWallMs-frame.selected.market_at*1000:null,
     callback_ms:callbackMonoMs-receivedMonoMs};
 }
-if(typeof module!=='undefined') module.exports={paperGeometry,frameTiming};
+function groupHeadlines(items){
+  const groups=new Map();
+  for(const item of items){
+    const key=JSON.stringify([item.ticker,item.url||item.provider,item.headline,item.published_at]);
+    const prior=groups.get(key);
+    if(!prior){groups.set(key,{...item,sources:[item.provider]});continue;}
+    const earliest=item.first_seen_at<prior.first_seen_at?item:prior;
+    groups.set(key,{...earliest,sources:[...new Set([...prior.sources,item.provider])],
+      tab_seen_at:Math.min(prior.tab_seen_at,item.tab_seen_at)});
+  }
+  return [...groups.values()];
+}
+if(typeof module!=='undefined') module.exports={paperGeometry,frameTiming,groupHeadlines};
 if(typeof document!=='undefined') (()=>{
   'use strict';
   const $=id=>document.getElementById(id),n=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v));
@@ -65,7 +77,8 @@ if(typeof document!=='undefined') (()=>{
     drawChart([]);renderContext();showMarketNews();connect();renderRows();
   }
   let arrivalFrameAgeMs=null, previousVisibleFrame=null, largestFrameGap=0;
-  let marketNews=null, newsLimit=10;
+  let marketNews=null, newsLimit=10, newsPending=false, newsTimer, newsRetryAfter=0;
+  let tabNewsTimes=new Map();
   const newsByTicker=new Map();
   function showMarketNews(){
     if(!marketNews)return;
@@ -79,14 +92,24 @@ if(typeof document!=='undefined') (()=>{
     $('market-news-health').textContent=status.join(' · ')+' · '+Math.min(stories.length,newsLimit)+' of '+stories.length+' headlines (24h)';
     $('market-news-items').innerHTML=stories.slice(0,newsLimit).map(r=>
       '<p><strong>'+esc(r.ticker||'Market')+'</strong> '+(r.url?'<a target="_blank" rel="noopener" href="'+esc(r.url)+'">'+esc(r.headline)+'</a>':esc(r.headline))+
-      '<small style="display:block">Published '+et(r.published_at)+' ET · received '+et(r.first_seen_at)+' ET · '+esc(r.provider)+'</small></p>').join('');
+      '<small style="display:block">Published '+et(r.published_at)+' · Watchtower '+et(r.first_seen_at)+' · This tab '+et(r.tab_seen_at)+' ET · '+esc(r.sources.join(' / '))+(r.initial_load?' · startup catch-up':'')+'</small></p>').join('');
     $('news-more').hidden=stories.length<=newsLimit;
   }
   async function refreshMarketNews(){
+    if(newsPending||Date.now()<newsRetryAfter)return;
+    clearTimeout(newsTimer);
+    newsPending=true;
     try{
       const res=await fetch('/api/trading/news');
       if(!res.ok)throw Error('Market news unavailable ('+res.status+')');
-      marketNews=await res.json();
+      const data=await res.json(), arrived=Date.now()/1000, nextTimes=new Map();
+      for(const item of data.articles){
+        const key=JSON.stringify([item.ticker,item.provider,item.url,item.headline,item.published_at]);
+        item.tab_seen_at=tabNewsTimes.get(key)??arrived;
+        nextTimes.set(key,item.tab_seen_at);
+      }
+      data.articles=groupHeadlines(data.articles);
+      marketNews=data;tabNewsTimes=nextTimes;
       newsByTicker.clear();
       for(const item of marketNews.articles){
         if(!item.ticker)continue;
@@ -94,8 +117,8 @@ if(typeof document!=='undefined') (()=>{
         newsByTicker.get(item.ticker).push(item);
       }
       showMarketNews();renderContext();
-    }catch(e){$('market-news-health').textContent='Cannot refresh market news. '+e.message;}
-    finally{setTimeout(refreshMarketNews,10000);}
+    }catch(e){newsRetryAfter=Date.now()+5000;$('market-news-health').textContent='Cannot refresh market news. '+e.message;}
+    finally{newsPending=false;newsTimer=setTimeout(refreshMarketNews,10000);}
   }
   $('news-selected').onchange=()=>{newsLimit=10;showMarketNews();};
   $('news-more').onclick=()=>{newsLimit+=25;showMarketNews();};
@@ -107,6 +130,7 @@ if(typeof document!=='undefined') (()=>{
     stream.onmessage=event=>{
       const receivedMono=performance.now(),receivedWall=Date.now();
       try{frame=JSON.parse(event.data);}catch{$('feed-state').textContent='Invalid response';return;}
+      if(!frame.preview&&n(frame.market_news_revision)&&frame.market_news_revision!==marketNews?.revision)refreshMarketNews();
       const measuredFrame=frame;
       if(!frame.preview && !document.hidden){
         if(previousVisibleFrame!==null)largestFrameGap=Math.max(largestFrameGap,receivedMono-previousVisibleFrame);
@@ -193,15 +217,19 @@ if(typeof document!=='undefined') (()=>{
     $('move-empty').querySelector('h3').textContent=query?'No match in this view':'No qualifying names';
     $('move-empty').querySelector('p').textContent='Select another view or price range. Enter a ticker to inspect it directly. Unknown history is not a zero reading.';
     $('mover-body').innerHTML=rows.map(r=>{
-      const age=n(r.market_at)?effectiveNow()-r.market_at:null,stale=age===null||age>15;
+      const hasTape=feed==='leaders'&&n(r.tape_at)&&n(r.tape_price);
+      const priceStamp=hasTape?r.tape_at:r.market_at;
+      const age=n(priceStamp)?effectiveNow()-priceStamp:null,stale=age===null||age>15;
       const held=feed==='focus'?`<small>${stale?'Stale price · ':''}${r.attention_state==='holding'?'Pullback / cooling':'Qualified'} · ${Math.max(0,r.hold_remaining_seconds-(effectiveNow()-frame.sent_at)).toFixed(0)}s hold</small>`:'';
       const continuation=feed==='continuation'?`<small>${esc(r.continuation?.state)} · ran ${esc(r.continuation?.runner_session)}</small><small>Catalyst / splits: check source</small>`:'';
       const oldPrice=['Minute snapshot','Second aggregate close'].includes(r.price_kind)?'<small>'+esc(r.price_kind)+'</small>':feed==='continuation'&&!r.continuation?.price_is_live?'<small>Historical / stale price</small>':'';
-      return `<tr class="${r.ticker===selection?'selected':''}"><td><button data-symbol="${esc(r.ticker)}">${esc(r.ticker)}</button><small>${feed==='alerts'?esc(r.label):n(r.chg_pct)?pct(r.chg_pct)+' day':'Day change unavailable'}</small>${held}${continuation}</td><td>${price(r.price)}${oldPrice}</td><td class="${color(r[field])}">${feed==='volume'?number(r.volume_5m?.volume):pct(r[field])}</td><td class="${stale?'amber':''}">${age===null?'No live print':age.toFixed(1)+'s'}${stale?'<small>Stale</small>':''}</td></tr>`;
+      const basis=feed==='leaders'&&oldPrice?`Rank ${price(r.price)} · ${et(r.market_at)} ET`:null;
+      const detail=hasTape?'':oldPrice;
+      return `<tr class="${r.ticker===selection?'selected':''}"><td><button data-symbol="${esc(r.ticker)}">${esc(r.ticker)}</button><small>${feed==='alerts'?esc(r.label):basis|| (n(r.chg_pct)?pct(r.chg_pct)+' day':'Day change unavailable')}</small>${held}${continuation}</td><td>${price(hasTape?r.tape_price:r.price)}${detail}</td><td class="${color(r[field])}">${feed==='volume'?number(r.volume_5m?.volume):pct(r[field])}</td><td class="${stale?'amber':''}">${age===null?'No live print':age.toFixed(1)+'s'}${stale?'<small>Stale</small>':''}</td></tr>`;
     }).join('');
     $('mover-body').querySelectorAll('[data-symbol]').forEach(b=>b.onclick=()=>select(b.dataset.symbol));
     $('movers').querySelector('th:nth-child(3)').textContent=feed==='leaders'?'DAY %':feed==='volume'?'5M VOL':feed==='alerts'?'MOVE':'1 MIN';
-    const rule=feed==='volume'?'Completed observed five-minute aggregate window; not RVOL.':feed==='leaders'?'Session gainers ranked by last observed price. Age is shown for each stock.':feed==='fresh'?'At least +3% in an observed minute; prices ≤15s old.':feed==='focus'?'Retain for 5 minutes after last +10% day or +3%/minute qualification; newest arrivals first.':'5 / 10 minute threshold history; these are past alerts.';
+    const rule=feed==='volume'?'Completed observed five-minute aggregate window; not RVOL.':feed==='leaders'?'Day rank and price band use the latest aggregate close, or the observed trade until a bar is available. Price and age show the newer observation.':feed==='fresh'?'At least +3% in an observed minute; prices ≤15s old.':feed==='focus'?'Retain for 5 minutes after last +10% day or +3%/minute qualification; newest arrivals first.':'5 / 10 minute threshold history; these are past alerts.';
     $('coverage-note').textContent=`${rows.length} shown · ${view?.omitted??frame.alerts_omitted??0} omitted by cap. ${rule} ${group?.warming??0} warming one-minute histories; ${group?.missing_day_reference??0} missing prior closes. Thresholds are research defaults, not entry signals.`;
     if(feed==='continuation')$('coverage-note').textContent=`${rows.length} shown · ${view?.omitted??0} omitted. Last 5 cached market sessions: prior +10% runner and ≥$1m approximate turnover. Momentum: +3%/1m. Volume: ≥10k/1m, ≥25k/5m and ≥2× local 5m average pace; not historical RVOL. History ${view?.history_status?.state||'loading'}; ${view?.history_status?.sessions?.join(', ')||view?.history_status?.reason||'waiting'}. News and splits unverified; research observations, not entries.`;
   }
@@ -241,7 +269,9 @@ if(typeof document!=='undefined') (()=>{
     const news=frame?.news?.ticker===selection?frame.news:null;
     const dateTime=v=>new Date(v*1000).toLocaleString('en-US',{timeZone:'America/New_York'});
     const stories=[...(newsByTicker.get(selection)||[]).slice(0,5),...(news?.articles||[])];
-    const distinct=[...new Map(stories.map(r=>[(r.url||r.headline)+'|'+r.published_at,r])).values()]
+    // This panel merges both collection paths. Preserve the earliest actual receipt.
+    const distinct=[...new Map(stories.sort((a,b)=>b.first_seen_at-a.first_seen_at)
+      .map(r=>[(r.url||r.headline)+'|'+r.published_at,r])).values()]
       .sort((a,b)=>b.published_at-a.published_at);
     $('headline').textContent=distinct.length?'Latest provider headlines':news?.status==='available'?'No headlines returned by these feeds':'Provider news loading or unavailable';
     $('provider-news').innerHTML=distinct.map(a=>`<p>${a.url?`<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.headline)}</a>`:esc(a.headline)}<small style="display:block;color:var(--muted)">${esc(a.provider)} · ${esc(a.publisher)} · ${esc(a.kind)}<br>Published ${esc(dateTime(a.published_at))} ET · First received ${esc(dateTime(a.first_seen_at))} ET<br>${esc(a.publication_timezone_note)}</small></p>`).join('');

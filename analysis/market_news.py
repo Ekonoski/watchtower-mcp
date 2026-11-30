@@ -1,5 +1,6 @@
 """Rolling market-wide headline index. Networking stays off the trade stream."""
 import asyncio
+from html import unescape
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -10,21 +11,26 @@ import requests
 from analysis.scanner_news import article
 
 TECH_FEED = "https://rss.investorbrandnetwork.com/tmw/feed/"
-SOURCES = ("TechMediaWire", "FMP stock", "FMP releases")
+RSS_FEEDS = {"TechMediaWire": TECH_FEED,
+             "PR Newswire": "https://www.prnewswire.com/rss/news-releases-list.rss",
+             "TMX Newsfile": "https://feeds.newsfilecorp.com/global/Last25Stories"}
+SOURCES = (*RSS_FEEDS, "FMP stock", "FMP releases")
+EXCHANGE_SYMBOL = re.compile(r'\b(?i:NASDAQ(?:\s+(?:CM|GM|GS))?|NYSE(?:\s+(?:American|Arca))?|AMEX|OTCQ[XB])\s*:\s*([A-Z][A-Z0-9.\-]{0,12})\b')
 
 
-def tech_items():
-    response = requests.get(TECH_FEED, timeout=10)
+def publisher_items(source):
+    response = requests.get(RSS_FEEDS[source], timeout=10)
     response.raise_for_status()
     root = ET.fromstring(response.content)
     if root.find("channel") is None:
         raise ValueError("Publisher returned an invalid RSS feed")
     for item in root.findall("./channel/item"):
         title = item.findtext("title") or ""
-        symbols = re.findall(r"\((?:NASDAQ|NYSE(?: American)?|AMEX|OTCQ[XB]):\s*([A-Z0-9.\-]+)\)", title, re.I)
-        yield dict(symbol=symbols[0].upper() if symbols else None, title=title,
-                   publishedDate=parsedate_to_datetime(item.findtext("pubDate")).isoformat(),
-                   url=item.findtext("link"), publisher="TechMediaWire")
+        summary = re.sub(r'<[^>]+>', ' ', unescape(item.findtext("description") or ""))
+        symbols = dict.fromkeys(EXCHANGE_SYMBOL.findall(title+" "+summary))
+        for symbol in symbols or (None,):
+            yield dict(symbol=symbol, title=title, rss_date=item.findtext("pubDate"),
+                       url=item.findtext("link"), publisher=source)
 
 
 class MarketNews:
@@ -33,11 +39,13 @@ class MarketNews:
         self.items = {}
         self.health = {}
         self.last_success = {}
+        self.initialized_sources = set()
+        self.revision = 0
 
     def fetch(self, source, since):
         rows = []
-        if source == "TechMediaWire":
-            pages = [list(tech_items())]
+        if source in RSS_FEEDS:
+            pages = [list(publisher_items(source))]
         else:
             endpoint = "stock-latest" if source == "FMP stock" else "press-releases-latest"
             pages = (self.provider.get(f"https://financialmodelingprep.com/stable/news/{endpoint}?limit=100&page={page}", "fmp")
@@ -51,13 +59,18 @@ class MarketNews:
             for raw in page:
                 try:
                     symbol = raw.get("symbol")
-                    item = article(raw, source, "press_release" if source == "FMP releases" else "article", symbol, received)
+                    if source in RSS_FEEDS:
+                        raw = {**raw, "publishedDate":parsedate_to_datetime(raw["rss_date"]).isoformat()}
+                    kind = "press_release" if source in ("FMP releases","PR Newswire","TMX Newsfile") else "article"
+                    item = article(raw, source, kind, symbol, received)
                     oldest = min(oldest, item["published_at"])
-                    if item["published_at"] >= since:
+                    # A newly indexed release may have an old publication timestamp.
+                    # Use the overlap for pagination only; keep every returned 24h item.
+                    if item["published_at"] >= received-86400:
                         rows.append({**item, "ticker":symbol})
                 except (ValueError, TypeError, AttributeError, KeyError):
                     invalid += 1
-            if oldest <= since or len(page) < 100 or source == "TechMediaWire":
+            if oldest <= since or len(page) < 100 or source in RSS_FEEDS:
                 return rows, invalid, False
         return rows, invalid, True
 
@@ -67,16 +80,23 @@ class MarketNews:
             since = max(now-86400, self.last_success.get(source, 0)-900)
             try:
                 rows, invalid, capped = await asyncio.to_thread(self.fetch, source, since)
+                added = False
                 for row in rows:
                     key = (source,row["ticker"],row["url"],row["headline"],row["published_at"])
-                    self.items.setdefault(key, row)
+                    if key not in self.items:
+                        row['initial_load'] = source not in self.initialized_sources
+                        self.items[key] = row
+                        added = True
+                if added:
+                    self.revision = time.time()
+                self.initialized_sources.add(source)
                 if not capped:
                     self.last_success[source] = now
                 self.health[source] = dict(checked_at=time.time(), invalid=invalid, capped=capped)
             except Exception as exc:
                 self.health[source] = dict(checked_at=time.time(), error=str(exc))
             self.items = {k:v for k,v in self.items.items() if v["published_at"] >= now-86400}
-            await asyncio.sleep(30)
+            await asyncio.sleep(15 if source in RSS_FEEDS else 30)
 
     async def run(self):
         await asyncio.gather(*(self.poll(source) for source in SOURCES))
@@ -84,4 +104,4 @@ class MarketNews:
     def reading(self, ticker=None):
         rows = sorted((r for r in self.items.values() if ticker is None or r["ticker"] == ticker),
                       key=lambda r:r["published_at"], reverse=True)
-        return {"articles":rows, "sources":{s:self.health.get(s, {}) for s in SOURCES}}
+        return {"articles":rows, "revision":self.revision, "sources":{s:self.health.get(s, {}) for s in SOURCES}}

@@ -7,7 +7,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 ET=ZoneInfo('America/New_York')
-LIST_RULES='scanner-focus-v1-top100-sampled1s'
+LIST_RULES='scanner-focus-v2-aggregate-leaders-top100-sampled1s'
 FAMILIES=('leaders','fresh','focus','volume','continuation')
 
 
@@ -59,6 +59,11 @@ class ListHistory:
                             'reason':'No longer in sampled top 100: eligibility, freshness, band or rank; not inferred as trade failure'})
                 views[band][family]={'tickers':[row['ticker'] for row in rows],
                     'total':view['total'],'omitted':view['omitted']}
+                if family == 'leaders':
+                    # Other families can have a different price for the same ticker.
+                    # Store the actual ranking fields alongside their order at checkpoints.
+                    views[band][family]['rank_prices'] = [
+                        [r['price'], r['market_at'], r.get('chg_pct'), r.get('price_kind')] for r in rows]
                 if 'history_status' in view:views[band][family]['history_status']=view['history_status']
                 if (entered or left) and not reset:
                     self.record('list_membership',{**common,'band':band,'family':family,
