@@ -28,14 +28,16 @@ class ScannerFocus:
             first = old['first_seen'] if old and stamp-old['last_qualified'] <= self.hold_seconds else stamp
             self.attention[ticker] = dict(first_seen=first, last_qualified=stamp, reasons=reasons)
 
-    def views(self, rows, now, limit=100):
+    def views(self, rows, now, limit=100, day_rows=None):
         self.attention = {t: a for t, a in self.attention.items()
                           if 0 <= now-a['last_qualified'] <= self.hold_seconds}
         result = {}
         for band, (low, high) in PRICE_BANDS.items():
             eligible = [r for r in rows if low <= r['price'] <= high]
             active = [r for r in eligible if 0 <= now-r['market_at'] <= 15]
-            leaders = sorted((r for r in active if r.get('chg_pct') is not None and r['chg_pct'] > 0),
+            day_pool = rows if day_rows is None else day_rows
+            leaders = sorted((r for r in day_pool if low <= r['price'] <= high and r['market_at'] <= now
+                              and r.get('chg_pct') is not None and r['chg_pct'] > 0),
                              key=lambda r: (-r['chg_pct'], r['ticker']))
             fresh = sorted((r for r in active if r.get('move_1m') is not None and r['move_1m'] >= 3),
                            key=lambda r: (-r['move_1m'], r['ticker']))

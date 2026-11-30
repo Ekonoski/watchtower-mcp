@@ -1904,6 +1904,14 @@ def register_routes(mcp) -> None:
             return JSONResponse({'error':'Scanner history unavailable; not an empty session'},status_code=503)
         return JSONResponse(data,headers={'Cache-Control':'no-store'})
 
+    @mcp.custom_route("/api/trading/news", methods=["GET"])
+    async def trading_market_news(request: Request):
+        if not _is_authed(request):return _unauthorized()
+        from analysis.live_tape import live_tape
+        if live_tape.market_news is None:
+            return JSONResponse({"error":"Market news collector unavailable"},status_code=503)
+        return JSONResponse(live_tape.market_news.reading(), headers={"Cache-Control":"no-store"})
+
     @mcp.custom_route("/api/trading/stream", methods=["GET"])
     async def trading_stream(request: Request):
         if not _is_authed(request):

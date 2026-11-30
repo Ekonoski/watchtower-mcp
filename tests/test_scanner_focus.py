@@ -34,7 +34,7 @@ class FocusTests(unittest.TestCase):
         focus=ScannerFocus();focus.observe(row())
         views=focus.views([row()],1020)['preferred']
         self.assertEqual(views['fresh']['total'],0)
-        self.assertEqual(views['leaders']['total'],0)
+        self.assertEqual(views['leaders']['rows'][0]['market_at'],1000)
         self.assertTrue(views['focus']['rows'][0]['stale'])
 
     def test_unknown_reference_not_assumed_zero(self):

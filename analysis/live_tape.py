@@ -37,6 +37,8 @@ class TapeBook:
         self.alert_sink=alert_sink
         self.window_generation=0
         self.continuations=None
+        self.day_bars = {}
+        self.day_bar_session = None
         self.rows = {}
         self.history = {}
         self.previous_close = {}
@@ -97,7 +99,8 @@ class TapeBook:
         now = time.time() if received_at is None else received_at
         if event.get('ev') == 'A':
             self.aggregate_windows.ingest(event,now)
-            # Slow aggregates supply cumulative volume only. They must never
+            # Aggregates can recover a day rank independently of the live trade stream.
+            # They must never
             # overwrite the faster trade price or its timestamp.
             stamp=finite(event.get('e'));symbol=event.get('sym');volume=finite(event.get('av'))
             old=self.volume_state.get(symbol,{}) if isinstance(symbol,str) else {}
@@ -106,6 +109,14 @@ class TapeBook:
                 and volume is not None and volume>=0 and not event.get('otc')
                 and stamp/1000>=old.get('market_at',0)):
                 self.volume_state[symbol]={'value':volume,'market_at':stamp/1000}
+                close, prior = finite(event.get('c')), self.previous_close.get(symbol)
+                day = datetime.fromtimestamp(stamp/1000, ET).date().isoformat()
+                if day == self.previous_close_session and close and close > 0 and prior and prior > 0:
+                    if self.day_bar_session != day:
+                        self.day_bars, self.day_bar_session = {}, day
+                    if stamp/1000 >= self.day_bars.get(symbol, {}).get('market_at', 0):
+                        self.day_bars[symbol] = dict(ticker=symbol, price=close, market_at=stamp/1000,
+                            chg_pct=(close/prior-1)*100, price_kind='Second aggregate close', move_1m=None, move_5m=None)
             return False
         if event.get('ev') != 'T' or event.get('x') == 62:
             return False
@@ -254,12 +265,27 @@ class TapeBook:
         # historical references for retained rows, not all 15,000 tracked names.
         rows=[{**r,'volume_5m':self.aggregate_windows.reading(r['ticker'],now)}
               for r in self.rows.values()]
-        scanner=self.focus.views(rows,now)
+        day = datetime.fromtimestamp(now, ET).date().isoformat()
+        day_rows = dict(self.day_bars) if self.day_bar_session == day else {}
+        if self.session == day:
+            for trade in self.rows.values():
+                old = day_rows.get(trade['ticker'])
+                if old is None or now-trade['market_at'] <= 15 or trade['market_at'] >= old['market_at']:
+                    prior = self.previous_close.get(trade['ticker'])
+                    day_rows[trade['ticker']] = trade if trade['chg_pct'] is not None or not prior else {
+                        **trade, 'chg_pct': (trade['price']/prior-1)*100}
+        scanner=self.focus.views(rows,now,day_rows=day_rows.values())
         enriched={}
         for group in scanner.values():
             for family in ('leaders','fresh','focus','volume'):
                 for i,row in enumerate(group[family]['rows']):
                     ticker=row['ticker']
+                    if family == 'leaders':
+                        cache_key = ('day', ticker)
+                        if cache_key not in enriched:
+                            enriched[cache_key] = self.with_volume(row, now)
+                        group[family]['rows'][i] = enriched[cache_key]
+                        continue
                     if ticker not in enriched:enriched[ticker]=self.with_volume(self.rows[ticker],now)
                     # Focus-only hold fields must survive enrichment.
                     group[family]['rows'][i]={**row,**enriched[ticker]}
@@ -282,6 +308,10 @@ class TapeBook:
             enriched[r['ticker']]=result
             return result
         selected_row=self.rows.get(selected)
+        if self.day_bar_session == datetime.fromtimestamp(now, ET).date().isoformat():
+            fallback = self.day_bars.get(selected)
+            if fallback and (not selected_row or (now-selected_row['market_at'] > 15 and fallback['market_at'] > selected_row['market_at'])):
+                selected_row = fallback
         scanner = self.scanner_snapshot(now)['scanner']
         return {'version':self.version,'sent_at':now,'session_date':self.session,
                 'scanner': scanner,
@@ -314,6 +344,8 @@ class LiveTape:
         self.selected=None
         self.news_context=None
         self.news_task=None
+        self.market_news=None
+        self.market_news_task=None
         self.journal=None
 
     def enabled(self):
@@ -342,6 +374,11 @@ class LiveTape:
         if self.journal:self.journal.record('connection',{'state':state,'reason':self.reason,
             'warm_since':self.book.warm_since,'market_at':self.book.last_event_at})
 
+    async def refresh_market_snapshot(self, key):
+        while self.enabled():
+            await self.seed_references(key)
+            await asyncio.sleep(60)
+
     async def seed_references(self, key):
         import requests
         def fetch():
@@ -352,6 +389,26 @@ class LiveTape:
         try:
             rows=await asyncio.to_thread(fetch)
             prev={r['ticker']:finite((r.get('prevDay') or {}).get('c')) for r in rows if r.get('ticker')}
+            if not any(v and v > 0 for v in prev.values()):
+                raise ValueError('Market snapshot has no positive prior closes')
+            now = time.time()
+            session = datetime.fromtimestamp(now, ET).date().isoformat()
+            bars = dict(self.book.day_bars) if self.book.day_bar_session == session else {}
+            for record in rows:
+                ticker = record.get('ticker')
+                minute = record.get('min') or {}
+                start, close, prior = finite(minute.get('t')), finite(minute.get('c')), prev.get(ticker)
+                if not (ticker and start and close and close > 0 and prior and prior > 0):
+                    continue
+                # Minute windows may be partial. Use their start as a conservative price timestamp.
+                stamp = start / 1000
+                if stamp > now or datetime.fromtimestamp(start / 1000, ET).date().isoformat() != session:
+                    continue
+                if ticker in bars and bars[ticker]['market_at'] >= stamp:
+                    continue
+                bars[ticker] = dict(ticker=ticker, price=close, market_at=stamp, chg_pct=(close/prior-1)*100,
+                                    price_kind='Minute snapshot', move_1m=None, move_5m=None)
+            self.book.day_bars, self.book.day_bar_session = bars, session
             self.book.previous_close={k:v for k,v in prev.items() if v and v>0}
             self.book.previous_close_session=datetime.fromtimestamp(time.time(),ET).date().isoformat()
             # The snapshot update timestamp is not the time its high printed.
@@ -375,7 +432,7 @@ class LiveTape:
             await self._stream()
         finally:
             self.connection_event('worker_stopped')
-            for task in (self.reference_task,self.scanner_reference_task,self.float_catalog_task,self.news_task):
+            for task in (self.reference_task,self.scanner_reference_task,self.float_catalog_task,self.news_task,self.market_news_task):
                 if task and not task.done():
                     task.cancel()
                     try:await task
@@ -441,11 +498,14 @@ class LiveTape:
         key=os.getenv('POLYGON_API_KEY') or os.getenv('MASSIVE_API_KEY')
         if not key:
             self.state='unavailable';self.reason='Market-data credential unavailable.';return
-        self.reference_task=asyncio.create_task(self.seed_references(key))
+        self.reference_task=asyncio.create_task(self.refresh_market_snapshot(key))
         self.scanner_loader=ReferenceLoader(Providers(key,os.getenv('FMP_API_KEY')),
             cache_dir=os.getenv('WATCHTOWER_SCANNER_REFERENCE_CACHE'))
         from analysis.scanner_news import NewsContext
         self.news_context=NewsContext(Providers(key,os.getenv('FMP_API_KEY')))
+        from analysis.market_news import MarketNews
+        self.market_news = MarketNews(self.news_context.provider)
+        self.market_news_task = asyncio.create_task(self.market_news.run())
         self.news_task=asyncio.create_task(self.load_selected_news())
         self.scanner_reference_task=asyncio.create_task(self.load_scanner_references())
         backoff=2
@@ -480,9 +540,6 @@ class LiveTape:
                             elif self.book.ingest(event,now):
                                 self.state='receiving';self.reason='Receiving raw stock trades; Warrior speed parity is not yet verified.'
                                 backoff=2
-                                if self.reference_at and datetime.fromtimestamp(self.reference_at,ET).date()!=datetime.fromtimestamp(now,ET).date() and self.reference_task.done():
-                                    self.book.previous_close.clear()
-                                    self.reference_task=asyncio.create_task(self.seed_references(key))
                         # A busy receive buffer must not starve browser frames.
                         await asyncio.sleep(0)
             except asyncio.CancelledError:
