@@ -1,0 +1,66 @@
+<!doctype html><meta charset="utf-8"><title>Chart control regression check</title>
+<style>#linked-grid{display:grid;grid-template-columns:1fr 1fr}.linked-canvas{height:160px}.linked-heading{height:25px}</style>
+<pre id="result">Checking…</pre><div id="linked-grid"></div><div id="chart-status"></div><div id="chart-timing"></div><div id="chart-history-status"></div><div id="drawing-storage"></div>
+<script src="../dashboard/static/lightweight-charts.js"></script>
+<script src="../dashboard/static/chart-drawings.js"></script>
+<script src="../dashboard/static/linked-charts.js"></script>
+<script>
+(async()=>{
+  const result=document.querySelector('#result');
+  const assert=(check,message)=>{if(!check)throw Error(message);};
+  const frames=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const created=[], vendor=window.LightweightCharts;
+  window.LightweightCharts={...vendor,createChart:(...args)=>{
+    const chart=vendor.createChart(...args);
+    const capture={chart};created.push(capture);
+    return new Proxy(chart,{get(target,key){
+      if(key==='subscribeClick')return handler=>{capture.click=handler;chart.subscribeClick(handler);};
+      return typeof chart[key]==='function'?chart[key].bind(chart):chart[key];
+    }});
+  }};
+  try{
+    // Unique account namespace exercises persistence without altering anyone's chart settings.
+    const user='qa-'+Date.now(), ui=createLinkedCharts(()=>user);
+    const day='2026-11-30',t=Date.parse(day+'T10:00:00-05:00')/1000;
+    const frame=(symbol,base)=>({selected:{ticker:symbol},preview:true,preview_now:t+900,
+      history:Array.from({length:900},(_,i)=>{const p=base*(1+.01*Math.sin(i/50));return [t+i,p,p,p,p,1];})});
+    function select(symbol,base){ui.select(symbol,day,true);ui.observe(frame(symbol,base));}
+    select('HIGH',188);await frames();
+    const first=document.querySelector('#linked-grid section'),tf=first.querySelector('select');
+    const [draw,undo]=[...first.querySelectorAll('button')];
+    const chart=created[0].chart, scale=chart.priceScale('right');
+    scale.setVisibleRange({from:100,to:250});chart.timeScale().setVisibleLogicalRange({from:0,to:2});
+    select('PENNY',.01);await frames();
+    function checkRange(base){
+      const r=scale.getVisibleRange();assert(r&&r.from<base&&r.to>base&&r.to<base*1.5,'Wrong price range '+JSON.stringify(r));
+      assert(chart.timeScale().getVisibleLogicalRange().to>10,'Time scale still panned away');
+    }
+    checkRange(.01);
+    draw.click();created[0].click({time:t+60,point:{y:48}});created[0].click({time:t+480,point:{y:78}});await frames();
+    const key='wt.chart.v1:'+user+':replay-lines:PENNY:60',saved=localStorage.getItem(key);
+    assert(JSON.parse(saved).length===1&&!undo.disabled,'Drawing failed');
+    function gold(){
+      for(const c of first.querySelectorAll('canvas')){
+        const pixels=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+        for(let i=0;i<pixels.length;i+=4)if(pixels[i]>230&&pixels[i+1]>180&&pixels[i+1]<218&&pixels[i+2]<140)return true;
+      }return false;
+    }
+    assert(gold(),'Saved line was not painted');
+    const change=value=>{tf.value=value;tf.dispatchEvent(new Event('change'));};
+    change('900');await frames();assert(undo.disabled&&!gold(),'Line leaked into another timeframe');
+    change('60');await frames();assert(!undo.disabled&&gold(),'Line did not return');
+    scale.setVisibleRange({from:.005,to:.021});select('HIGH',188);await frames();checkRange(188);
+    assert(undo.disabled&&!gold(),'Line leaked across tickers');
+    select('PENNY',.01);await frames();assert(localStorage.getItem(key)===saved && gold(),'Anchors moved after switching');
+    assert(JSON.parse(localStorage.getItem('wt.chart.v1:'+user+':intervals'))[0]===60,'Timeframe preference missing');
+    undo.click();await frames();assert(undo.disabled&&!gold(),'Undo failed');
+    const selects=document.querySelectorAll('#linked-grid select');
+    selects[1].value='1800';selects[1].dispatchEvent(new Event('change'));
+    ui.observe({...frame('PENNY',.01),history:[[t+910,.011,.011,.011,.011,10]]});
+    assert(!document.querySelector('#chart-status').textContent.startsWith('10s'),'Hidden 10s reported');
+    change('86400');await frames();change('10');await frames();
+    result.textContent='PASS · Price/time recenter in both directions, line paint, symbol and interval isolation, persistence, undo, timeframe changes and live updates.';
+    localStorage.removeItem(key);localStorage.removeItem('wt.chart.v1:'+user+':intervals');
+  }catch(e){result.textContent='FAIL · '+e.stack;}
+})();
+</script>
