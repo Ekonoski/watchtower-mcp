@@ -201,7 +201,7 @@ def run_short_interest_update() -> dict:
         conn.close()
 
 
-def scanner_short_references(symbols):
+def _saved_scanner_short_references(symbols):
     """Read saved references in one batch, off the live stock stream."""
     conn = _conn()
     try:
@@ -225,6 +225,43 @@ def scanner_short_references(symbols):
             } for symbol, si, checked, day, short, total in cur.fetchall()}
     finally:
         conn.close()
+
+
+def scanner_short_references(symbols):
+    """Keep each source usable when the other has a coverage gap."""
+    try:
+        rows = _saved_scanner_short_references(symbols)
+    except Exception:
+        log.exception("Saved scanner short references unavailable")
+        rows = {symbol: {'volume_error': 'FINRA daily record lookup unavailable'} for symbol in symbols}
+    key = os.getenv('POLYGON_API_KEY') or os.getenv('MASSIVE_API_KEY')
+    if not key:
+        return rows
+    import requests
+    try:
+        response = requests.get('https://api.massive.com/stocks/v1/short-interest',
+            headers={'Authorization': 'Bearer ' + key},
+            params={'ticker.any_of': ','.join(symbols), 'sort': 'settlement_date.desc',
+                    'settlement_date.gte': (date.today() - timedelta(days=90)).isoformat(),
+                    'settlement_date.lte': date.today().isoformat(),
+                    'fields': 'ticker,settlement_date,short_interest', 'limit': 5000}, timeout=8)
+        response.raise_for_status()
+        data = response.json()
+        if data.get('next_url'):
+            raise ValueError('Short-interest batch exceeded the response limit')
+        for report in data['results']:
+            symbol, shares = report.get('ticker'), report.get('short_interest')
+            if symbol not in rows or type(shares) is not int or shares < 0:
+                continue
+            settled = date.fromisoformat(report['settlement_date']).isoformat()
+            row = rows[symbol]
+            if settled > row.get('interest_date', ''):
+                row.update(interest_shares=shares, interest_date=settled)
+    except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+        log.warning("Massive scanner short-interest lookup failed: %s", exc)
+        for row in rows.values():
+            row['interest_error'] = 'Dated Massive short-interest report unavailable'
+    return rows
 
 
 def get_short_context(ticker: str) -> dict:

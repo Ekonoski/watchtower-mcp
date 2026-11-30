@@ -24,11 +24,12 @@ const Discover = (() => {
       case 'recent': return [num(v?.volume),time(v?.as_of),v?.status || 'Five-minute volume unavailable'];
       case 'rvol': return [r?.status==='available' && Number.isFinite(r.ratio)?r.ratio.toFixed(2)+'×':'—',
         time(r?.current?.as_of),r?.reason || 'Five-minute volume relative to the historical same-clock baseline'];
-      case 'interest': return [num(short?.interest_shares),Number.isFinite(short?.interest_shares)?'Report undated':'',
-        short?.error || ('Shares sold short. Settlement date unavailable. Last lookup: '+(short?.interest_checked||'unavailable'))];
+      case 'interest': return [num(short?.interest_shares),short?.interest_date || (Number.isFinite(short?.interest_shares)?'Report undated':''),
+        short?.interest_date?'Shares short on the settlement date · FINRA via Massive':
+        [short?.error || short?.interest_error,'Settlement date unavailable',short?.interest_checked?'Last saved lookup '+short.interest_checked:''].filter(Boolean).join(' · ')];
       case 'shortVol': return [short?.reported_volume>0 && Number.isFinite(short.short_volume)?
         (100*short.short_volume/short.reported_volume).toFixed(1)+'%':'—',short?.volume_date || '',
-        short?.error || 'Short shares / total shares in the FINRA consolidated daily file'];
+        short?.error || short?.volume_error || 'Short shares / total shares in the FINRA consolidated daily file'];
       case 'news': return story && now-story.published_at<=86400 && story.published_at<=now?
         ['Headline',time(story.published_at),story.headline]:['—','','No matched headline in the available feed'];
     }
