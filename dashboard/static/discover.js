@@ -30,8 +30,14 @@ const Discover = (() => {
         return [num(f.value), (f.status==='review'?'Review · ':'')+(f.effective_date_raw||date(f.effective_at)),
           [f.source,f.reason,f.age_warning].filter(Boolean).join(' · ')];
       case 'recent': return [num(v?.volume),time(v?.as_of),v?.status || 'Five-minute volume unavailable'];
-      case 'rvol': return [r?.status==='available' && Number.isFinite(r.ratio)?r.ratio.toFixed(2)+'×':'—',
-        time(r?.current?.as_of),r?.reason || 'Five-minute volume relative to the historical same-clock baseline'];
+      case 'rvol': {
+        const ready=r?.status==='available' && Number.isFinite(r.ratio);
+        const detail=ready&&Number.isFinite(r.current?.volume)&&Number.isFinite(r.baseline?.mean_volume)?r.current.volume.toLocaleString('en-US')+' shares ÷ '+
+          r.baseline.mean_volume.toLocaleString('en-US',{maximumFractionDigits:2})+' average shares at the same time over '+
+          r.baseline.sample_sessions+' sessions · '+r.current.source:r?.reason;
+        const help=ready?'Five-minute volume relative to the same-clock historical mean':'Five-minute volume comparison unavailable';
+        return [ready?r.ratio.toFixed(2)+'×':r?.label||'—',time(r?.current?.as_of),detail||help];
+      }
       case 'interest': return [num(short?.interest_shares),short?.interest_date || (Number.isFinite(short?.interest_shares)?'Report undated':''),
         short?.interest_date?'Shares short on the settlement date · FINRA via Massive':
         [short?.error || short?.interest_error,'Settlement date unavailable',short?.interest_checked?'Last saved lookup '+short.interest_checked:''].filter(Boolean).join(' · ')];
@@ -42,6 +48,28 @@ const Discover = (() => {
         const age=newsAge(story,now);
         return age?[age.label,time(story.published_at),story.headline,age.band]:['—','','No matched headline in the available feed'];
       }
+    }
+  }
+  function sortRows(rows,sort,valueFor){
+    if(!sort)return rows;
+    const values=rows.map(row=>({row,value:valueFor(row,sort.key)}));
+    const missing=v=>v==null || (typeof v==='number'&&!Number.isFinite(v));
+    values.sort((a,b)=>{
+      if(missing(a.value)||missing(b.value))return Number(missing(a.value))-Number(missing(b.value));
+      const cmp=typeof a.value==='string'?a.value.localeCompare(b.value):a.value-b.value;
+      return sort.direction==='ascending'?cmp:-cmp;
+    });
+    return values.map(item=>item.row);
+  }
+  function metricValue(key,r,short,story,now){
+    switch(key){
+      case 'volume':return r.volume;
+      case 'recent':return r.volume_5m?.volume;
+      case 'rvol':return r.rvol_5m?.status==='available'?r.rvol_5m.ratio:null;
+      case 'float':return ['available','review'].includes(r.float_reference?.status)&&r.float_reference.metric==='free_float'?r.float_reference.value:null;
+      case 'interest':return short?.interest_shares;
+      case 'shortVol':return short?.reported_volume>0 && Number.isFinite(short.short_volume)?short.short_volume/short.reported_volume:null;
+      case 'news':return newsAge(story,now)?story.published_at:null;
     }
   }
   function create({select,repaint}) {
@@ -59,6 +87,27 @@ const Discover = (() => {
       const url=new URL(location.href);url.searchParams.delete('restore');history.replaceState(null,'',url);
     }
     let columns=Array.isArray(prefs.columns)?Object.keys(fields).filter(k=>prefs.columns.includes(k)):defaults.slice();
+    const header=$('movers').tHead.rows[0];
+    let sort=prefs.sort||null;
+    let moveTitle='1 MIN';
+    function syncSort(){
+      for(const th of header.cells){
+        const active=th.dataset.key===sort?.key;
+        if(active)th.setAttribute('aria-sort',sort.direction);else th.removeAttribute('aria-sort');
+        const button=th.firstElementChild;
+        const label=th.dataset.key==='move'?moveTitle:th.dataset.label;
+        const text=label+(active?(sort.direction==='ascending'?' ↑':' ↓'):'');
+        if(button.textContent!==text)button.textContent=text;
+      }
+      header.dataset.sortKey=sort?.key||'';header.dataset.sortDir=sort?.direction||'';
+    }
+    header.addEventListener('click',e=>{
+      const key=e.target.closest('button')?.closest('th')?.dataset.key;
+      if(!key)return;
+      const first=['symbol','age'].includes(key)?'ascending':'descending';
+      sort=sort?.key!==key?{key,direction:first}:sort.direction===first?{key,direction:first==='ascending'?'descending':'ascending'}:null;
+      prefs.sort=sort;save();syncSort();repaint();
+    });
     const options=$('column-options');
     function applyColumns(){
       for(const [key,label] of Object.entries(fields)){
@@ -69,11 +118,17 @@ const Discover = (() => {
         }
         box.checked=columns.includes(key);
       }
-      const header=$('movers').tHead.rows[0];
-      while(header.cells.length>3)header.deleteCell(-1);
-      for(const key of columns){
-        const th=document.createElement('th');th.scope='col';th.textContent=fields[key];header.append(th);
+      header.replaceChildren();
+      const labels={symbol:'SYMBOL',price:'PRICE',move:moveTitle,...fields};
+      const keys=['symbol','price','move',...columns];
+      if(sort&&!keys.includes(sort.key)){sort=null;prefs.sort=null;save();}
+      for(const key of keys){
+        const th=document.createElement('th'),button=document.createElement('button');
+        th.scope='col';th.dataset.key=key;th.dataset.label=labels[key];button.type='button';
+        button.title='Sort this list by '+labels[key]+'. Click again to reverse, then again for scanner order.';
+        th.append(button);header.append(th);
       }
+      syncSort();
     }
     function setColumns(keys){columns=keys;prefs.columns=keys;save();applyColumns();repaint();}
     options.onchange=()=>setColumns([...options.querySelectorAll('input:checked')].map(el=>el.value));
@@ -92,17 +147,20 @@ const Discover = (() => {
       try{return JSON.parse(localStorage.getItem(presetKey));}catch{return null;}
     }
     function snapshot(doc){
+      const {sortKey,sortDir}=doc.querySelector('#movers thead tr').dataset;
       return {
         view:doc.querySelector('[data-feed].on').dataset.feed,
         band:doc.getElementById('price-band').value,
         direction:doc.getElementById('move-filter').value,
         layout:doc.getElementById('desk-layout').value,
+        sort:sortKey?{key:sortKey,direction:sortDir}:null,
         columns:[...doc.querySelectorAll('#column-options input:checked')].map(box=>box.value)
       };
     }
     function applySnapshot(settings){
       const tab=[...document.querySelectorAll('[data-feed]')].find(b=>b.dataset.feed===settings.view);
       if(!tab || !Array.isArray(settings.columns))return;
+      sort=prefs.sort=settings.sort||null;
       setColumns(Object.keys(fields).filter(k=>settings.columns.includes(k)));
       layout.value=settings.layout;layout.onchange();
       $('price-band').value=settings.band;$('move-filter').value=settings.direction;
@@ -191,10 +249,11 @@ const Discover = (() => {
         history.replaceState(null,'',url);
       }
     }
-    return {popped,send,loadShort,rememberFilters,shortFor:s=>shortCache.get(s)?.value,get columns(){return columns;},
+    return {popped,send,loadShort,rememberFilters,shortFor:s=>shortCache.get(s)?.value,get columns(){return columns;},get sort(){return sort;},
+      setMoveTitle(label){if(moveTitle!==label){moveTitle=label;syncSort();}},
       initialView:(popped && params.get('view'))||prefs.view,initialBand:(popped && params.get('band'))||prefs.band,
       initialDirection:prefs.direction};
   }
-  return {create,metric,newsAge};
+  return {create,metric,metricValue,newsAge,sortRows};
 })();
 if(typeof module!=='undefined')module.exports=Discover;

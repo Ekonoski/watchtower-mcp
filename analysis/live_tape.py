@@ -80,6 +80,9 @@ class TapeBook:
         self.float_references = {}
         self.market_caps = {}
         self.volume_profiles = {}
+        self.rest_volume_windows = {}
+        self.volume_lookup_errors = {}
+        self.deferred_references = set()
         self.reference_errors = {}
 
     def apply_references(self,result):
@@ -91,10 +94,27 @@ class TapeBook:
 
     def reference_context(self,ticker,now):
         current=self.aggregate_windows.aligned_reading(ticker,now)
+        rest=self.rest_volume_windows.get(ticker)
+        if (rest and rest['received_at']<=now and 0<=now-rest['as_of']<=75 and
+            (not current or not current['complete'] or rest['as_of']>=current['as_of'])):
+            current=rest
         baseline=baseline_for(self.volume_profiles.get(ticker),current['as_of']) if current else None
         rv=rvol_reading(current,baseline,now)
-        if current and now-current['as_of']>75:
-            rv.update(status='unavailable',ratio=None,percent=None,reason='Completed-minute volume window is stale (>75 seconds)')
+        errors=self.reference_errors.get(ticker,{})
+        if not current:
+            rv.update(label='No window',reason='No observed five-minute aggregate window for this ticker since connection')
+        elif now-current['as_of']>75:
+            rv.update(status='unavailable',ratio=None,percent=None,label='Stale',reason='Completed-minute volume window is stale (>75 seconds)')
+        elif not current['complete']:
+            rv.update(label='Warming',reason='Waiting for five full minutes of uninterrupted aggregate coverage ending on a minute boundary')
+        elif not baseline:
+            deferred='Reference load deferred at the session symbol limit' if ticker in self.deferred_references else None
+            rv.update(label='No baseline',reason=errors.get('history') or errors.get('loader') or deferred or 'Current volume is observed. The matching 14-session baseline is unavailable.')
+        elif baseline['mean_volume']==0:
+            rv.update(label='Zero baseline',reason='Mean historical volume in this five-minute window is zero. A ratio is undefined.')
+        failed=self.volume_lookup_errors.get(ticker)
+        if failed and 0<=now-failed[0]<=75 and rv['status']!='available':
+            rv['reason']+=' · Minute-bar lookup: '+failed[1]
         return {'float_reference':float_reading(self.float_references.get(ticker),now),
                 'rvol_5m':rv,'reference_errors':dict(self.reference_errors.get(ticker,{})),
                 'inputs_observed_at':now}
@@ -361,6 +381,7 @@ class LiveTape:
         self.reference_at=None
         self.reference_task=None
         self.scanner_reference_task=None
+        self.volume_recovery_task=None
         self.float_catalog_task=None
         self.company_catalog_task=None
         self.float_catalog_status={'status':'not started'}
@@ -466,7 +487,7 @@ class LiveTape:
             await self._stream()
         finally:
             self.connection_event('worker_stopped')
-            for task in (self.reference_task,self.scanner_reference_task,self.float_catalog_task,self.company_catalog_task,self.news_task):
+            for task in (self.reference_task,self.scanner_reference_task,self.volume_recovery_task,self.float_catalog_task,self.company_catalog_task,self.news_task):
                 if task and not task.done():
                     task.cancel()
                     try:await task
@@ -524,6 +545,42 @@ class LiveTape:
             self.float_catalog_status={'status':'unavailable','reason':str(exc)}
             log.warning('Float catalog load failed: %s',exc)
 
+    def displayed_reference_names(self,now):
+        group=(self.scanner_frame or {}).get('one_to_twenty',{}) if 0<=now-self.scanner_frame_at<15 else {}
+        leaders=group.get('leaders',{}).get('rows',[])
+        movers=group.get('fresh',{}).get('rows',[])
+        return list(dict.fromkeys(([self.selected] if self.selected else [])+
+                    [r['ticker'] for r in [*leaders[:10],*movers[:10],*leaders,*movers]]))
+
+    async def recover_volume_windows(self):
+        provider=self.scanner_loader.provider
+        attempted=set();last_end=None
+        async def fetch(ticker,end):
+            try:
+                result=await asyncio.to_thread(provider.completed_volume,ticker,end)
+                self.book.rest_volume_windows[ticker]=result
+                self.book.volume_lookup_errors.pop(ticker,None)
+            except Exception as exc:
+                self.book.volume_lookup_errors[ticker]=(end,str(exc))
+        while self.enabled():
+            now=time.time();end=int(now-4)//60*60
+            if last_end!=end:
+                attempted.clear();last_end=end
+                self.book.rest_volume_windows={k:v for k,v in self.book.rest_volume_windows.items() if now-v['as_of']<=75}
+                self.book.volume_lookup_errors={k:v for k,v in self.book.volume_lookup_errors.items() if now-v[0]<=75}
+            stamp=datetime.fromtimestamp(end,ET)
+            if stamp.weekday()<5 and 245<=stamp.hour*60+stamp.minute<=1200:
+                batch=[]
+                for ticker in self.displayed_reference_names(now):
+                    profile=self.book.volume_profiles.get(ticker)
+                    if ticker in attempted or not profile or profile['target_session']!=stamp.date().isoformat():continue
+                    live=self.book.aggregate_windows.aligned_reading(ticker,now)
+                    if live and live['complete'] and live['as_of']>=end:continue
+                    batch.append(ticker);attempted.add(ticker)
+                    if len(batch)>=4:break
+                if batch:await asyncio.gather(*(fetch(t,end) for t in batch))
+            await asyncio.sleep(1)
+
     async def load_scanner_references(self):
         loader=self.scanner_loader
         while self.enabled():
@@ -532,10 +589,11 @@ class LiveTape:
             if (catalog_day!=target and now-(self.float_catalog_attempt_at or 0)>1800
                 and (self.float_catalog_task is None or self.float_catalog_task.done())):
                 self.float_catalog_task=asyncio.create_task(self.seed_float_catalog())
-            candidates=sorted((r for r in self.book.rows.values() if 0<=now-r['market_at']<=15 and 3<=r['price']<=20),
+            candidates=sorted((r for r in self.book.rows.values() if 0<=now-r['market_at']<=15 and 1<=r['price']<=20),
                               key=lambda r:r.get('chg_pct') or 0,reverse=True)
-            names=([self.selected] if self.selected else [])+[r['ticker'] for r in candidates[:30]]
+            names=list(dict.fromkeys(self.displayed_reference_names(now)+[r['ticker'] for r in candidates[:30]]))
             loader.request(names,target,now)
+            self.book.deferred_references=loader.deferred
             if not loader.pending:
                 loader.status='idle';await asyncio.sleep(2);continue
             ticker=loader.pending.pop(0);loader.attempted[ticker]=now;loader.status='loading '+ticker
@@ -567,6 +625,7 @@ class LiveTape:
         self.company_catalog_task = asyncio.create_task(self.refresh_company_catalog())
         self.news_task=asyncio.create_task(self.load_selected_news())
         self.scanner_reference_task=asyncio.create_task(self.load_scanner_references())
+        self.volume_recovery_task=asyncio.create_task(self.recover_volume_windows())
         backoff=2
         # Old and new Railway deployments can overlap despite one replica.
         # Allow one delayed attempt during startup. Persistent contention and
