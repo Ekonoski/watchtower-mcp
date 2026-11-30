@@ -13,6 +13,7 @@ import os
 import time
 from collections import deque
 from bisect import bisect_right
+from functools import lru_cache
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from analysis.scanner_focus import ScannerFocus
@@ -25,6 +26,11 @@ log = logging.getLogger(__name__)
 # Massive's stocks reference marks 57–60 as short-sale restriction status.
 # They can accompany an otherwise regular, odd-lot or extended-hours print.
 _DISPLAY_TRADE_CODES = frozenset({0, 12, 14, 37, 41, 57, 58, 59, 60})
+
+
+@lru_cache(maxsize=16)
+def _session_minute(minute):
+    return datetime.fromtimestamp(minute * 60, ET).date().isoformat()
 
 
 class StockConnectionLimit(Exception):
@@ -119,7 +125,7 @@ class TapeBook:
                 and stamp/1000>=old.get('market_at',0)):
                 self.volume_state[symbol]={'value':volume,'market_at':stamp/1000}
                 close, prior = finite(event.get('c')), self.previous_close.get(symbol)
-                day = datetime.fromtimestamp(stamp/1000, ET).date().isoformat()
+                day = _session_minute(int(stamp // 60000))
                 if day == self.previous_close_session and close and close > 0 and prior and prior > 0:
                     if self.day_bar_session != day:
                         self.day_bars, self.day_bar_session = {}, day
@@ -152,7 +158,7 @@ class TapeBook:
             or size is None or size<=0):
             self.invalid+=1
             return False
-        day=datetime.fromtimestamp(stamp/1000,ET).date().isoformat()
+        day=_session_minute(int(stamp // 60000))
         if self.session and day<self.session:
             self.out_of_order+=1
             return False
@@ -182,7 +188,7 @@ class TapeBook:
             # Do not admit a delayed feed into the current-move list.
             self.invalid += 1
             return False
-        day = datetime.fromtimestamp(market, ET).date().isoformat()
+        day = _session_minute(int(market // 60))
         if self.session != day:
             if self.previous_close_session is not None and self.previous_close_session!=day:
                 self.previous_close.clear()
@@ -272,8 +278,10 @@ class TapeBook:
     def scanner_snapshot(self, now):
         # Ranking needs only price/moves and observed volume. Resolve expensive
         # historical references for retained rows, not all 15,000 tracked names.
+        # Only active rows can enter the volume ranking. Retained rows in
+        # every family get their own volume and reference data below.
         rows=[{**r,'volume_5m':self.aggregate_windows.reading(r['ticker'],now)}
-              for r in self.rows.values()]
+              if 0 <= now-r['market_at'] <= 15 else r for r in self.rows.values()]
         day = datetime.fromtimestamp(now, ET).date().isoformat()
         day_rows = dict(self.day_bars) if self.day_bar_session == day else {}
         if self.session == day:
@@ -307,7 +315,7 @@ class TapeBook:
                 'market_at':self.last_event_at,'received_at':self.last_message_at,
                 'warm_seconds':max(0,now-self.warm_since) if self.warm_since else 0}
 
-    def snapshot(self, now=None, selected=None):
+    def snapshot(self, now=None, selected=None, scanner=None):
         now=time.time() if now is None else now
         active=[r for r in self.rows.values() if now-r['market_at']<=15]
         active.sort(key=lambda r:(abs(r['move_1m']) if r['move_1m'] is not None else -1,
@@ -324,7 +332,8 @@ class TapeBook:
             fallback = self.day_bars.get(selected)
             if fallback and (not selected_row or (now-selected_row['market_at'] > 15 and fallback['market_at'] > selected_row['market_at'])):
                 selected_row = fallback
-        scanner = self.scanner_snapshot(now)['scanner']
+        if scanner is None:
+            scanner = self.scanner_snapshot(now)['scanner']
         return {'version':self.version,'sent_at':now,'session_date':self.session,
                 'chart_generation':f'{self.started_ns}:{self.window_generation}',
                 'scanner': scanner,
@@ -355,6 +364,9 @@ class LiveTape:
         self.float_catalog_status={'status':'not started'}
         self.float_catalog_attempt_at=None
         self.scanner_loader=None
+        self.scanner_frame=None
+        self.scanner_frame_at=0
+        self.scanner_frame_generation=None
         self.selected=None
         self.news_context=None
         self.news_task=None
@@ -567,9 +579,11 @@ class LiveTape:
                     ping_interval=20,ping_timeout=20,open_timeout=15,max_size=16*1024*1024,max_queue=32) as ws:
                     await ws.send(json.dumps({'action':'auth','params':key}))
                     subscribed=False
+                    next_yield=time.monotonic()+0.01
                     while self.enabled():
                         try:
-                            raw=await asyncio.wait_for(ws.recv(),timeout=10)
+                            async with asyncio.timeout(10):
+                                raw=await ws.recv()
                         except asyncio.TimeoutError:
                             self.state='quiet';self.reason='Connection open; no market messages in 10 seconds.'
                             continue
@@ -593,7 +607,9 @@ class LiveTape:
                                 self.state='receiving';self.reason='Receiving raw stock trades; Warrior speed parity is not yet verified.'
                                 backoff=2
                         # A busy receive buffer must not starve browser frames.
-                        await asyncio.sleep(0)
+                        if time.monotonic()>=next_yield:
+                            await asyncio.sleep(0)
+                            next_yield=time.monotonic()+0.01
             except asyncio.CancelledError:
                 raise
             except StockConnectionLimit as exc:
@@ -617,7 +633,17 @@ class LiveTape:
 
     def snapshot(self, selected=None):
         self.selected=selected
-        result=self.book.snapshot(selected=selected)
+        # Browser tabs request frames every 250ms. Share the fleet-wide
+        # ranking across those readers, but read each selected tape right now.
+        now=time.time()
+        generation=(self.book.session,self.book.window_generation)
+        if (self.scanner_frame is None or generation!=self.scanner_frame_generation
+                or not 0 <= now-self.scanner_frame_at < 0.25):
+            self.scanner_frame=self.book.scanner_snapshot(now)['scanner']
+            self.scanner_frame_at=now
+            self.scanner_frame_generation=generation
+        result=self.book.snapshot(now,selected=selected,scanner=self.scanner_frame)
+        result['scanner_as_of']=self.scanner_frame_at
         result.update(state=self.state,reason=self.reason,enabled=self.enabled(),
                       market_news_revision=self.market_news.revision if self.market_news else None,
                       recording=self.journal.status() if self.journal else {'state':'not started'},

@@ -45,6 +45,20 @@ class InputTests(unittest.TestCase):
         self.assertEqual(windows.reading('TEST',320)['age_seconds'],19)
         windows.reset();self.assertIsNone(windows.reading('TEST',321)['volume'])
 
+    def test_sparse_volume_and_revisions_match_full_window(self):
+        windows=AggregateWindows()
+        recorded={}
+        for second in [0,299,301,305,300,299,304,599,600,598,600,910,915,912,1515]:
+            size=second+len(recorded)+1
+            windows.ingest(self.event(second,size),second+1)
+            recorded[second]=size
+            newest=max(recorded)
+            for width in (300,60):
+                expected=sum(v for t,v in recorded.items() if newest-width<t<=newest)
+                actual=windows.reading('TEST',newest+1,width)
+                self.assertEqual(actual['volume'],expected if newest+1>=width else None)
+            self.assertEqual(set(windows.bars['TEST']),{t for t in recorded if newest-610<=t})
+
     def test_bad_aggregate_is_not_accepted(self):
         windows=AggregateWindows()
         for event in (self.event(100),self.event(0,-1),{**self.event(0),'s':.5}):

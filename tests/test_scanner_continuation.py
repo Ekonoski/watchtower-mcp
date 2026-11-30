@@ -14,8 +14,9 @@ class ContinuationTests(unittest.TestCase):
             'runners':[{'ticker':'OLD','runner_session':'2026-10-30','last_close':5,'peak_gain_pct':25}]}
         self.c.apply(self.result,self.now)
     def live(self,move=4):
+        self.book.session=self.result['target_session']
         self.book.rows['OLD']={'ticker':'OLD','price':5.2,'market_at':self.now,'received_at':self.now,
-            'move_1m':move,'move_5m':None,'move_10m':None,'chg_pct':4,'volume_second':100}
+            'price_kind':'Observed trade (includes odd lots / extended hours)','move_1m':move,'move_5m':None,'move_10m':None,'chg_pct':4,'volume_second':100}
     def volume(self,one=20000,five=40000):
         self.book.aggregate_windows.reading=lambda ticker,now,seconds=300:{'volume':one if seconds==60 else five,
             'as_of':self.now,'complete':True,'source':'fixture'}

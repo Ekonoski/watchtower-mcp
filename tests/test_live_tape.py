@@ -114,6 +114,22 @@ class TapeTests(unittest.TestCase):
         snap=self.book.snapshot(self.t+2)
         self.assertEqual(len(snap['rows']),100)
         self.assertEqual(snap['omitted_count'],10)
+    def test_shared_scanner_frame_always_reads_current_selected_trades(self):
+        stream=LiveTape()
+        stream.book=self.book
+        self.put(1,symbol='APUS')
+        with patch('analysis.live_tape.time.time',return_value=self.t+1.2), patch.object(
+                self.book,'scanner_snapshot',wraps=self.book.scanner_snapshot) as ranking:
+            stream.snapshot('APUS')
+            self.put(1.1,4.11,symbol='APUS')
+            latest=stream.snapshot('APUS')
+            self.assertEqual(latest['selected']['price'],4.11)
+            self.assertEqual(latest['history'][-1][1],4.11)
+            self.assertEqual(ranking.call_count,1)
+            self.book.reset_windows()
+            self.assertEqual(stream.snapshot('APUS')['history'],[])
+            self.assertEqual(ranking.call_count,2)
+
     def test_stream_is_opt_in_and_has_single_owner_task(self):
         async def check():
             stream=LiveTape()

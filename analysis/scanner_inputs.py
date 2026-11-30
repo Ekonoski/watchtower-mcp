@@ -1,5 +1,7 @@
 """Typed scanner reference inputs. Missing provenance is not qualification."""
 import math
+from bisect import insort
+from collections import deque
 
 
 def positive(value):
@@ -83,6 +85,7 @@ class AggregateWindows:
 
     def reset(self):
         self.bars={}
+        self.rolling={}
         self.first_at=None
         self.cache={}
         self.receipts={}
@@ -99,13 +102,32 @@ class AggregateWindows:
             return
         if self.first_at is None:self.first_at=start/1000
         bars=self.bars.setdefault(ticker,{})
-        bars[start/1000]=(volume,end/1000)
+        second=start/1000
+        if ticker not in self.rolling:
+            self.rolling[ticker]=(deque(),deque(),0)
+        retained, trailing, total=self.rolling[ticker]
+        newest=max(second,retained[-1]) if retained else second
+        # Each timestamp enters/leaves each window once on an ordered feed.
+        # Late inserts and revisions use the same newest-second cutoffs.
+        old=bars.get(second)
+        if second>=newest-610:
+            if old is None:
+                if not retained or second>retained[-1]: retained.append(second)
+                else: insort(retained,second)
+            bars[second]=(volume,end/1000)
+            if second>newest-300:
+                total+=volume-(old[0] if old else 0)
+                if old is None:
+                    if not trailing or second>trailing[-1]: trailing.append(second)
+                    else: insort(trailing,second)
+        while trailing and trailing[0]<=newest-300:
+            total-=bars[trailing.popleft()][0]
+        while retained[0]<newest-610:
+            del bars[retained.popleft()]
+        self.rolling[ticker]=(retained,trailing,total)
         self.receipts[ticker]=now
         self.cache.pop(ticker,None)
         self.aligned_cache.pop(ticker,None)
-        newest=max(bars)
-        for key in list(bars):
-            if key<newest-610:del bars[key]
 
     def reading(self,ticker,now,seconds=300):
         bars=self.bars.get(ticker,{})
@@ -113,9 +135,11 @@ class AggregateWindows:
         cached=self.cache.get(ticker)
         if cached and cached['window_seconds']==seconds:
             return {**cached,'age_seconds':now-cached['as_of']}
-        end=max(bars)+1
+        retained, _, trailing_volume=self.rolling[ticker]
+        end=retained[-1]+1
         complete=self.first_at is not None and end-seconds>=self.first_at
-        result={'volume':sum(v[0] for t,v in bars.items() if end-seconds<=t<end) if complete else None,
+        volume=trailing_volume if seconds==300 else sum(v[0] for t,v in bars.items() if end-seconds<=t<end)
+        result={'volume':volume if complete else None,
                 'status':'available' if complete else 'warming', 'as_of':end,
                 'age_seconds':now-end,'window_seconds':seconds,
                 'source':'Massive A.*', 'trade_scope':'provider_eligible_aggregate_trades',
@@ -135,7 +159,7 @@ class AggregateWindows:
         if ticker in self.aligned_cache:
             cached=self.aligned_cache[ticker]
             return {**cached,'age_seconds':now-cached['as_of']}
-        end=(int(max(bars))+1)//60*60
+        end=(int(self.rolling[ticker][0][-1])+1)//60*60
         complete=self.first_at is not None and end-300>=self.first_at
         from datetime import datetime
         from zoneinfo import ZoneInfo
