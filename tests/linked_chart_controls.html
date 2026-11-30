@@ -14,6 +14,7 @@
     const chart=vendor.createChart(...args);
     const capture={chart};created.push(capture);
     return new Proxy(chart,{get(target,key){
+      if(key==='addSeries')return (...args)=>{const s=chart.addSeries(...args);if(!capture.candle)capture.candle=s;return s;};
       if(key==='subscribeClick')return handler=>{capture.click=handler;chart.subscribeClick(handler);};
       return typeof chart[key]==='function'?chart[key].bind(chart):chart[key];
     }});
@@ -146,7 +147,22 @@
       }
       sections[0].querySelectorAll('button')[1].click();await frames();
     }
-    result.textContent='PASS · All eight tools painted on four timeframes. Horizontal line and ray geometry, ticker round-trip, undo, automatic scaling, daily trendline projection, legacy import, and future rays.';
+    // A long trading gap occupies one candle on the fast chart. It must not change
+    // the price at which the daily line crosses that candle on any intraday chart.
+    const late=t+5*3600+55*60;
+    ui.observe({...frame('PENNY',.01),history:[[late,.01,.01,.01,.01,1]]});await frames();
+    pick(3,'trend');created[3].click({time:day,point:{y:34}});
+    created[3].click({time:'2026-12-01',point:{y:115}});await frames();
+    const [start,end]=JSON.parse(localStorage.getItem(key))[0].anchors;
+    const expected=start.price+(end.price-start.price)*(late-Date.parse(day+'T04:00:00-05:00')/1000)/86400;
+    for(const [i,capture] of created.slice(0,3).entries()){
+      const c=overlay(sections[i]),x=capture.chart.timeScale().timeToCoordinate(late);
+      const y=capture.candle.priceToCoordinate(expected),ratio=c.width/c.getBoundingClientRect().width;
+      assert(x>2&&x<c.width/ratio-2&&y>2,'Test candle outside view');
+      const image=c.getContext('2d').getImageData(Math.round(x*ratio)-1,Math.round(y*ratio)-2,3,5).data;
+      assert(image.some((v,j)=>j%4===0&&v>190&&image[j+1]>150&&image[j+2]<145&&image[j+3]>120),'Wrong daily trend price after trading gap on pane '+i);
+    }
+    result.textContent='PASS · All eight tools painted on four timeframes. Shared daily trend price agrees after a trading gap. Horizontal line and ray geometry, ticker round-trip, undo, automatic scaling, legacy import, and future rays.';
     localStorage.removeItem(key);localStorage.removeItem('wt.chart.v1:'+user+':intervals');
   }catch(e){result.textContent='FAIL · '+e.stack;}
 })();

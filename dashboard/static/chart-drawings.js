@@ -21,6 +21,22 @@ function intradayTime(t){
   return noon+(4-Number(clockOf(noon).slice(0,2)))*3600;
 }
 
+// Fractional position on a specific candle series, with time gaps compressed exactly
+// once. Every pane evaluates a trend's price against the series it was drawn on.
+function candleIndex(times,t,step){
+  const n=times.length;
+  if(!n)return t/step;
+  if(t<=times[0])return (t-times[0])/step;
+  if(t>=times[n-1])return n-1+(t-times[n-1])/step;
+  let lo=0,hi=n-1;
+  while(hi-lo>1){const mid=(lo+hi)>>>1;if(times[mid]<=t)lo=mid;else hi=mid;}
+  return lo+(t-times[lo])/(times[hi]-times[lo]);
+}
+function timeAtIndex(times,i,step){
+  if(i<0)return times[0]+i*step;
+  return i<times.length?times[i]:times.at(-1)+(i-times.length+1)*step;
+}
+
 // Future positions are timestamps, not indices that drift with every new candle.
 // For a skipped timestamp between two real bars interpolate within the compressed gap.
 function drawingCoordinates(p){
@@ -46,30 +62,9 @@ function drawingCoordinates(p){
   }
   function xFor(t){
     if(!p.last)return null;
-    // Retain sub-bar separation when two intraday anchors land on the same daily bar.
-    if(p.interval===86400 && typeof t==='number'){
-      const day=sessionOf(t),x=xFor(day);
-      const left=ts.logicalToCoordinate(0),right=ts.logicalToCoordinate(1);
-      if(x===null || left===null || right===null)return null;
-      return x+(right-left)*(t-intradayTime(day))/(16*3600);
-    }
-    if(p.interval!==86400)t=intradayTime(t);
-    const exact=ts.timeToCoordinate(t);
-    if(exact!==null)return exact;
-    const time=asSeconds(t), end=asSeconds(p.last[0]);
-    const last=ts.timeToIndex(p.last[0]);
-    if(last===null)return null;
-    if(time>end)return logicalX(last+(time-end)/p.interval);
-    const near=ts.timeToIndex(t,true);
-    if(near===null)return null;
-    const ref=indexTime(near);
-    if(ref===undefined)return null;
-    const n=asSeconds(ref), step=time<n?-1:1, neighbor=indexTime(near+step);
-    // Extrapolate before the first loaded bar as well, allowing rays to enter the view.
-    const span=neighbor===undefined?step*p.interval:asSeconds(neighbor)-n;
-    return span?logicalX(near+step*(time-n)/span):null;
+    return logicalX(candleIndex(p.times,intradayTime(t),p.interval));
   }
-  return {anchorAt,xFor};
+  return {anchorAt,xFor,logicalX};
 }
 
 // Clip the infinite/one-sided parametrization to the visible plot rectangle.
@@ -91,9 +86,9 @@ function distanceToSegment(q,[a,b]){
   return Math.hypot(q.x-a.x-t*dx,q.y-a.y-t*dy);
 }
 
-function installTrendlines(p,buttons,readShapes,writeShape){
+function installTrendlines(p,buttons,readShapes,writeShape,sourceTimes){
   const {chart,candle,host}=p, {draw,tools,undo,hint}=buttons;
-  const {anchorAt,xFor}=drawingCoordinates(p);
+  const {anchorAt,xFor,logicalX}=drawingCoordinates(p);
   let kind='horizontal',armed=false,start=null,cursor=null,shapes=[],drag=null,repaint=()=>{};
   const priceY=a=>candle.priceToCoordinate(a.price);
   const point=a=>{const x=xFor(a.time),y=priceY(a);return Number.isFinite(x)&&Number.isFinite(y)?{x,y}:null;};
@@ -109,13 +104,45 @@ function installTrendlines(p,buttons,readShapes,writeShape){
     const to=s.anchors[1]&&point(s.anchors[1]);
     return to?clippedSegment(from,to,s.kind,w,h):null;
   }
+  function segments(s,w,h){
+    const ordinary=()=>{const line=geometry(s,w,h);return line?[line]:[];};
+    if(s.interval===p.interval || s.anchors.length!==2 || !p.times?.length)return ordinary();
+    const [a,b]=s.anchors,ta=intradayTime(a.time),tb=intradayTime(b.time);
+    if(ta===tb)return ordinary();
+    const source=sourceTimes(s.interval);
+    const ia=candleIndex(source,ta,s.interval),ib=candleIndex(source,tb,s.interval);
+    const range=chart.timeScale().getVisibleLogicalRange();
+    if(!range || ia===ib)return [];
+    const first=Math.floor(range.from)-1,last=Math.ceil(range.to)+1;
+    let lo=timeAtIndex(p.times,first,p.interval),hi=timeAtIndex(p.times,last,p.interval);
+    if(s.kind==='trend'){lo=Math.max(lo,Math.min(ta,tb));hi=Math.min(hi,Math.max(ta,tb));}
+    if(s.kind==='ray'){if(tb>ta)lo=Math.max(lo,ta);else hi=Math.min(hi,ta);}
+    if(hi<=lo)return [];
+    const at=(t,x)=>({x,y:candle.priceToCoordinate(a.price+(b.price-a.price)*(candleIndex(source,t,s.interval)-ia)/(ib-ia))});
+    let previous=at(lo,xFor(lo));const lines=[];
+    function append(next){
+      if(previous.y!==null && next.y!==null){
+        const line=clippedSegment(previous,next,'trend',w,h);
+        if(line)lines.push(line);
+      }
+      previous=next;
+    }
+    for(let i=first+1;i<last;i++){
+      const t=timeAtIndex(p.times,i,p.interval);
+      if(t>lo && t<hi)append(at(t,logicalX(i)));
+    }
+    append(at(hi,xFor(hi)));
+    return lines;
+  }
   function paint(ctx,s,w,h,preview){
-    const segment=geometry(s,w,h);
+    const lines=segments(s,w,h);
     ctx.strokeStyle=ctx.fillStyle=drawingTools[s.kind].color||'#ffcc69';
     ctx.setLineDash(preview||s.kind==='horizontalRay'?[4,3]:[]);
-    if(segment){
-      const [a,b]=segment;
-      ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+    if(lines.length){
+      ctx.beginPath();
+      for(const [from,to] of lines){ctx.moveTo(from.x,from.y);ctx.lineTo(to.x,to.y);}
+      ctx.stroke();
+      const [a]=lines[0];
       if(isSharedLevel(s.kind) && a.y>=0 && a.y<=h){
         const price=s.anchors[0].price;
         ctx.font='10px sans-serif';
@@ -134,7 +161,7 @@ function installTrendlines(p,buttons,readShapes,writeShape){
       for(const s of shapes)paint(ctx,drag?.id===s.id?drag.preview:s,width,height,false);
       if(armed && (start||cursor)){
         const anchors=start?(cursor?[start,cursor]:[start]):[cursor];
-        paint(ctx,{kind,anchors},width,height,true);
+        paint(ctx,{kind,anchors,interval:p.interval},width,height,true);
       }
       ctx.restore();
     });
@@ -186,8 +213,7 @@ function installTrendlines(p,buttons,readShapes,writeShape){
           const a=point(s.anchors[i]);if(a&&Math.hypot(a.x-q.x,a.y-q.y)<=8)return {s,index:i};
         }
       }
-      const seg=geometry(s,width,height);
-      if(seg&&distanceToSegment(q,seg)<=5)return {s,index:-1};
+      if(segments(s,width,height).some(seg=>distanceToSegment(q,seg)<=5))return {s,index:-1};
     }
     return null;
   }
@@ -219,6 +245,6 @@ function installTrendlines(p,buttons,readShapes,writeShape){
   },true);
   host.addEventListener('lostpointercapture',()=>{if(drag)cancel();});
   host.addEventListener('pointercancel',()=>{if(drag)cancel();});
-  return {reload,cancel};
+  return {reload,cancel,invalidate:()=>repaint()};
 }
 if(typeof module!=='undefined')module.exports={chartAnchor,clippedSegment,drawingCoordinates};

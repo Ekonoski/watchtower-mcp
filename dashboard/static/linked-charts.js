@@ -161,9 +161,9 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     candle.priceScale().applyOptions({scaleMargins:{top:.08,bottom:.24}});
     const volume=chart.addSeries(LightweightCharts.HistogramSeries,{priceScaleId:'v',priceFormat:{type:'volume'},priceLineVisible:false,lastValueVisible:false});
     volume.priceScale().applyOptions({scaleMargins:{top:.84,bottom:0}});
-    const p={interval,chart,candle,volume,title,tf,host,box,expand,last:null};
+    const p={interval,chart,candle,volume,title,tf,host,box,expand,last:null,times:[]};
     expand.setAttribute('aria-label','Expand '+chartIntervals.get(interval)+' chart');
-    p.drawings=installTrendlines(p,{draw,tools,undo,hint},shapesFor,writeShape);
+    p.drawings=installTrendlines(p,{draw,tools,undo,hint},shapesFor,writeShape,sourceTimes);
     tf.onchange=()=>{
       setIntervalForPane(p,Number(tf.value));
       save('intervals',panes.map(pane=>pane.interval));
@@ -173,6 +173,23 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
   });
   let ticker='',day='',book, daily=[], revision=0, cancellation,refreshAt=0,source='',baseline=true;
   let messages={}, lastFrame=null, replay=false, priorFive=null;
+  const otherAxes=new Map();
+  function sourceTimes(interval){
+    const active=panes.find(p=>p.interval===interval);
+    if(active)return active.times;
+    const lastBucket=bucketOf(book.latestSecond||0,interval);
+    const cached=otherAxes.get(interval);
+    if(cached && cached.lastBucket===lastBucket)return cached.times;
+    let times;
+    if(interval===86400){
+      times=daily.map(r=>intradayTime(r[0]));
+      if(dailyCurrent)times.push(intradayTime(day));
+    }else{
+      const rows=(interval>=300 && priorFive?priorFive:[]).concat(book.bars());
+      times=[...new Set(rows.map(r=>bucketOf(r[0],interval)))];
+    }
+    otherAxes.set(interval,{lastBucket,times});return times;
+  }
   function resetView(p){
     p.last=null;p.loaded=false;
     p.candle.priceScale().setAutoScale(true);
@@ -201,6 +218,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     }
     if(reset || !p.last){
       p.candle.setData(rows.map(ohlc));p.volume.setData(rows.map(vol));
+      p.times=rows.map(r=>intradayTime(r[0]));
       if(rows.length && (!p.last || (reset && !p.loaded)))p.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,rows.length-55)-1,to:rows.length+8});
     }else{
       for(let i=rows.length-1;i>=0;i--) {
@@ -208,6 +226,8 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
           for(const r of rows.slice(i)){
             if(r[0]<p.last[0] || (r[0]===p.last[0] && r.every((v,j)=>v===p.last[j])))continue;
             p.candle.update(ohlc(r));p.volume.update(vol(r));
+            const time=intradayTime(r[0]);
+            if(time>p.times.at(-1))p.times.push(time);
           }
           break;
         }
@@ -251,10 +271,12 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       if(!res.ok)throw Error('HTTP '+res.status);
       const data=await res.json();
       if(token!==revision || data.symbol!==ticker || data.session!==day)return;
+      otherAxes.clear();
       if(period==='prior5m'){
         priorFive=data.bars;
         messages[period]=priorFive.length?'5m and longer intraday charts from '+sessionOf(priorFive[0][0])+' · Drag right for older bars':'No prior 5m bars returned for the last 30 calendar days';
         for(const pane of panes)if(pane.interval>=300 && pane.interval<86400)render(true,pane);
+        for(const pane of panes)pane.drawings.invalidate();
         labels();return;
       }
       if(period==='daily')daily=data.bars;
@@ -269,6 +291,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
   }
   function select(symbol,session=sessionOf(Date.now()/1000),isReplay=false){
     cancellation?.abort(); cancellation=new AbortController();revision++;
+    otherAxes.clear();
     ticker=symbol;day=session;book=new ChartBook(day);daily=[];priorFive=null;completed=[];dailyCurrent=null;replay=isReplay;lastFrame=null;baseline=true;
     if(!preferencesRead){
       const saved=read('intervals',[]);
