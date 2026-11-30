@@ -23,6 +23,10 @@ ET = ZoneInfo('America/New_York')
 log = logging.getLogger(__name__)
 
 
+class StockConnectionLimit(Exception):
+    """Massive explicitly refused another stock-stream owner."""
+
+
 def finite(value):
     try:
         value = float(value)
@@ -368,6 +372,12 @@ class LiveTape:
             self.task.cancel()
             try:await self.task
             except asyncio.CancelledError:pass
+        # Market-wide headlines use independent HTTP feeds and stay running
+        # if Massive permanently refuses the stock socket.
+        if self.market_news_task and not self.market_news_task.done():
+            self.market_news_task.cancel()
+            try:await self.market_news_task
+            except asyncio.CancelledError:pass
         if self.journal and self.journal.task:
             self.journal.stopping=True
             try:await asyncio.wait_for(asyncio.shield(self.journal.task),timeout=15)
@@ -436,7 +446,7 @@ class LiveTape:
             await self._stream()
         finally:
             self.connection_event('worker_stopped')
-            for task in (self.reference_task,self.scanner_reference_task,self.float_catalog_task,self.company_catalog_task,self.news_task,self.market_news_task):
+            for task in (self.reference_task,self.scanner_reference_task,self.float_catalog_task,self.company_catalog_task,self.news_task):
                 if task and not task.done():
                     task.cancel()
                     try:await task
@@ -538,6 +548,10 @@ class LiveTape:
         self.news_task=asyncio.create_task(self.load_selected_news())
         self.scanner_reference_task=asyncio.create_task(self.load_scanner_references())
         backoff=2
+        # Old and new Railway deployments can overlap despite one replica.
+        # Allow one delayed attempt during startup. Persistent contention and
+        # later competing owners still stop the socket instead of fighting.
+        handoff_deadline = time.monotonic() + 120 if os.getenv('RAILWAY_DEPLOYMENT_ID') else None
         while self.enabled():
             self.state='connecting';self.reason='Connecting to real-time stock trades.'
             self.book.reset_windows()
@@ -557,11 +571,14 @@ class LiveTape:
                         for event in json.loads(raw):
                             if event.get('ev')=='status':
                                 status=event.get('status','')
+                                message=str(event.get('message') or status).replace(key,'[REDACTED]')
+                                if status=='max_connections' or 'maximum number of websocket connections exceeded' in message.lower():
+                                    raise StockConnectionLimit(message)
                                 if status=='auth_success' and not subscribed:
                                     await ws.send(json.dumps({'action':'subscribe','params':'T.*,A.*'}))
                                     subscribed=True;self.state='warming';self.reason='Waiting for real-time trade events.'
                                     self.connection_event('subscribed')
-                                elif status in ('auth_failed','not_authorized','max_connections','error') or 'not authorized' in str(event.get('message','')).lower():
+                                elif status in ('auth_failed','not_authorized','error') or 'not authorized' in message.lower():
                                     self.state='unavailable'
                                     self.reason=str(event.get('message') or status).replace(key,'[REDACTED]')
                                     self.connection_event('unavailable')
@@ -573,6 +590,17 @@ class LiveTape:
                         await asyncio.sleep(0)
             except asyncio.CancelledError:
                 raise
+            except StockConnectionLimit as exc:
+                self.state='unavailable'
+                self.reason=str(exc)
+                if handoff_deadline is None or time.monotonic()>handoff_deadline:
+                    self.connection_event('unavailable')
+                    return
+                handoff_deadline=None
+                self.reason+=' Waiting 45 seconds for deployment handoff before one retry.'
+                self.connection_event('handoff_wait')
+                await asyncio.sleep(45)
+                continue
             except Exception as exc:
                 detail=(type(exc).__name__+': '+str(exc)).replace(key,'[REDACTED]')
                 log.warning('Stock stream disconnected: %s',detail)
