@@ -39,6 +39,7 @@ class TapeBook:
     """Builds causal observed-trade windows; unknown windows stay unknown."""
     def __init__(self, alert_sink=None):
         self.alert_sink=alert_sink
+        self.started_ns=time.time_ns()
         self.window_generation=0
         self.continuations=None
         self.day_bars = {}
@@ -321,6 +322,7 @@ class TapeBook:
                 selected_row = fallback
         scanner = self.scanner_snapshot(now)['scanner']
         return {'version':self.version,'sent_at':now,'session_date':self.session,
+                'chart_generation':f'{self.started_ns}:{self.window_generation}',
                 'scanner': scanner,
                 'received_at':self.last_message_at,'market_at':self.last_event_at,
                 'rows':[with_volume(r) for r in active[:100]],'active_count':len(active),'omitted_count':max(0,len(active)-100),

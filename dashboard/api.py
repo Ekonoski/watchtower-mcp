@@ -1874,10 +1874,28 @@ def register_routes(mcp) -> None:
     @mcp.custom_route("/dashboard/trading-assets/{asset}", methods=["GET"])
     async def trading_asset(request: Request):
         asset = request.path_params.get("asset")
-        if asset not in ("trading.css", "trading.js"):
+        if asset not in ("trading.css", "trading.js", "linked-charts.js",
+                         "lightweight-charts.js", "lightweight-charts-LICENSE.txt"):
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(os.path.join(_STATIC_DIR, asset),
                             headers={"Cache-Control": "no-cache"})
+
+    @mcp.custom_route("/api/trading/chart-history", methods=["GET"])
+    async def trading_chart_history(request: Request):
+        if not _is_authed(request):
+            return _unauthorized()
+        from analysis.linked_charts import chart_history
+        params = request.query_params
+        symbol, period = params.get("symbol", ""), params.get("period", "")
+        import re
+        if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol) or period not in ("daily", "intraday"):
+            return JSONResponse({"error": "Invalid symbol or period"}, status_code=400)
+        try:
+            data = await chart_history(symbol, period)
+        except Exception:
+            log.exception("Chart history unavailable for %s %s", symbol, period)
+            return JSONResponse({"error": "Massive chart history unavailable"}, status_code=503)
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     @mcp.custom_route("/api/trading/recording", methods=["GET"])
     async def trading_recording(request: Request):
