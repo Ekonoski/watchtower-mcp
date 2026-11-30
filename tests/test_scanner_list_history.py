@@ -41,6 +41,8 @@ class ListHistoryTests(unittest.TestCase):
     def test_departure_return_and_failure_are_not_erased(self):
         self.trade('OLD');self.capture()
         for sec in range(1,18):self.capture(self.now+sec+.1)
+        self.assertFalse(self.memberships())
+        self.trade('OLD',price=3,at=self.now+17.5);self.capture(self.now+17.6)
         self.assertEqual(self.memberships()[-1]['left'][0]['ticker'],'OLD')
         self.trade('OLD',at=self.now+18);self.capture(self.now+18.1)
         self.assertEqual(self.memberships()[-1]['entered'][0]['arrival'],'returning')

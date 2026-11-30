@@ -270,7 +270,7 @@ class TapeBook:
         if self.session == day:
             for trade in self.rows.values():
                 old = day_rows.get(trade['ticker'])
-                if old is None or now-trade['market_at'] <= 15 or trade['market_at'] >= old['market_at']:
+                if old is None:
                     prior = self.previous_close.get(trade['ticker'])
                     day_rows[trade['ticker']] = trade if trade['chg_pct'] is not None or not prior else {
                         **trade, 'chg_pct': (trade['price']/prior-1)*100}
@@ -284,6 +284,9 @@ class TapeBook:
                         cache_key = ('day', ticker)
                         if cache_key not in enriched:
                             enriched[cache_key] = self.with_volume(row, now)
+                            trade = self.rows.get(ticker) if self.session == day else None
+                            if trade and row['price_kind'] in ('Second aggregate close','Minute snapshot') and trade['market_at'] >= row['market_at']:
+                                enriched[cache_key].update(tape_price=trade['price'], tape_at=trade['market_at'])
                         group[family]['rows'][i] = enriched[cache_key]
                         continue
                     if ticker not in enriched:enriched[ticker]=self.with_volume(self.rows[ticker],now)
@@ -556,6 +559,7 @@ class LiveTape:
         self.selected=selected
         result=self.book.snapshot(selected=selected)
         result.update(state=self.state,reason=self.reason,enabled=self.enabled(),
+                      market_news_revision=self.market_news.revision if self.market_news else None,
                       recording=self.journal.status() if self.journal else {'state':'not started'},
                       selected_reference={'ticker':selected,**self.book.reference_context(selected,time.time())} if selected else None,
                       reference_status=self.reference_status,reference_at=self.reference_at,
