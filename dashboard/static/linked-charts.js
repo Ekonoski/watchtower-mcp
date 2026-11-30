@@ -86,10 +86,50 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     try{localStorage.setItem(key,JSON.stringify(value));unsaved.delete(key);}
     catch{unsaved.set(key,value);document.getElementById('drawing-storage').textContent='Browser storage unavailable. Changes last for this tab only.';}
   }
+  const drawingTag=()=>(replay?'replay-drawings:':'drawings:')+ticker;
+  function shapesFor(){
+    const saved=read(drawingTag(),null);
+    if(Array.isArray(saved))return saved.filter(s=>s && Object.hasOwn(drawingTools,s.kind) &&
+      chartIntervals.has(s.interval) && s.anchors?.length===drawingTools[s.kind].points &&
+      s.anchors.every(a=>a&&chartAnchor(a.time,a.price)));
+    // Import the old per-interval format when a ticker first uses the new toolbar.
+    const imported=[];
+    for(const interval of chartIntervals.keys()){
+      const old=read((replay?'replay-lines:':'lines:')+ticker+':'+interval,[]);
+      if(!Array.isArray(old))continue;
+      old.forEach((anchors,i)=>{
+        if(!Array.isArray(anchors)||anchors.length!==2||!anchors.every(a=>a&&chartAnchor(a.time,a.price)))return;
+        const flatDaily=interval===86400 && anchors[0].price===anchors[1].price;
+        imported.push({id:'legacy-'+interval+'-'+i,kind:flatDaily?'horizontal':'trend',interval,anchors:flatDaily?[anchors[0]]:anchors});
+      });
+    }
+    return imported;
+  }
+  function refreshDrawings(){
+    const levels=shapesFor().filter(s=>drawingTools[s.kind].level);
+    const strip=document.getElementById('shared-levels');
+    if(strip){
+      strip.hidden=!levels.length;
+      strip.textContent=levels.length?ticker+' levels · '+levels.map(s=>{
+        const price=s.anchors[0].price;
+        return drawingTools[s.kind].name+' $'+price.toFixed(price<1?4:2);
+      }).join('  ·  '):'';
+    }
+    for(const pane of panes)pane.drawings.reload();
+  }
+  function writeShape(id,shape){
+    if(!ticker)return;
+    const shapes=shapesFor(),index=shapes.findIndex(s=>s.id===id);
+    if(index<0 && shape)shapes.push(shape);
+    if(index>=0){if(shape)shapes[index]=shape;else shapes.splice(index,1);}
+    save(drawingTag(),shapes);refreshDrawings();
+  }
   const panes=[60,10,300,86400].map((interval,index)=>{
     const box=document.createElement('section'), heading=document.createElement('div');
     const title=document.createElement('b'), expand=document.createElement('button'), host=document.createElement('div');
     const tf=document.createElement('select'), draw=document.createElement('button'), undo=document.createElement('button');
+    const tools=document.createElement('select');tools.add(new Option('Tools',''));
+    tools.setAttribute('aria-label','Drawing tool for pane '+(index+1));
     const hint=document.createElement('small');
     hint.className='drawing-hint';hint.setAttribute('aria-live','polite');
     tf.setAttribute('aria-label','Timeframe for pane '+(index+1));
@@ -97,10 +137,10 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     tf.value=String(interval);title.textContent='—';
     for(const button of [expand,draw,undo]){button.type='button';button.className='quiet';}
     expand.textContent='Expand';draw.textContent='Trendline';undo.textContent='Undo'; undo.disabled=true;
-    draw.title='Draw between two points. Lines are saved in this browser for this ticker and timeframe.';
-    undo.title='Remove the last trendline for this ticker and timeframe';
+    draw.title='Use the selected drawing tool. Drag an existing line or endpoint to edit it.';
+    undo.title='Remove the newest drawing visible on this pane. Shared levels are removed from all panes.';
     host.className='linked-canvas';host.tabIndex=-1;
-    heading.className='linked-heading';heading.append(title,tf,draw,undo,expand);box.append(heading,host,hint);grid.append(box);
+    heading.className='linked-heading';heading.append(title,tf,tools,draw,undo,expand);box.append(heading,host,hint);grid.append(box);
     expand.onclick=()=>{
       const large=box.classList.toggle('expanded');
       for (const sibling of grid.children) if(sibling!==box)sibling.hidden=large;
@@ -122,16 +162,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     volume.priceScale().applyOptions({scaleMargins:{top:.84,bottom:0}});
     const p={interval,chart,candle,volume,title,tf,host,box,expand,last:null};
     expand.setAttribute('aria-label','Expand '+chartIntervals.get(interval)+' chart');
-    const tag=()=>(replay?'replay-lines:':'lines:')+ticker+':'+p.interval;
-    const linesFor=()=>{
-      const lines=read(tag(),[]);
-      return Array.isArray(lines)?lines.filter(line=>Array.isArray(line)&&line.length===2&&line.every(a=>a&&chartAnchor(a.time,a.price))):[];
-    };
-    p.drawings=installTrendlines(p,{draw,undo,hint},linesFor,change=>{
-      if(!ticker)return;
-      save(tag(),change(linesFor()));
-      for(const other of panes)if(other.interval===p.interval)other.drawings.reload();
-    });
+    p.drawings=installTrendlines(p,{draw,tools,undo,hint},shapesFor,writeShape);
     tf.onchange=()=>{
       setIntervalForPane(p,Number(tf.value));
       save('intervals',panes.map(pane=>pane.interval));
@@ -154,8 +185,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     resetView(p);p.drawings.reload();
   }
   window.addEventListener('storage',e=>{
-    if(ticker && (!e.key || e.key.startsWith(storageKey(replay?'replay-lines:':'lines:')+ticker+':')))
-      for(const p of panes)p.drawings.reload();
+    if(ticker && (!e.key || e.key===storageKey(drawingTag())))refreshDrawings();
   });
   const ohlc = ([time,open,high,low,close])=>({time,open,high,low,close});
   const vol = ([time,open,,,close,value])=>({time,value,color:close>=open?'#326957':'#79434b'});
@@ -170,7 +200,7 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
     }
     if(reset || !p.last){
       p.candle.setData(rows.map(ohlc));p.volume.setData(rows.map(vol));
-      if(rows.length && (!p.last || (reset && !p.loaded)))p.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,rows.length-55)-1,to:rows.length+2});
+      if(rows.length && (!p.last || (reset && !p.loaded)))p.chart.timeScale().setVisibleLogicalRange({from:Math.max(0,rows.length-55)-1,to:rows.length+8});
     }else{
       for(let i=rows.length-1;i>=0;i--) {
         if(rows[i][0]<=p.last[0] || i===0){
@@ -237,7 +267,8 @@ if(typeof document!=='undefined') window.createLinkedCharts=function(getUser){
       if(Array.isArray(saved))panes.forEach((p,i)=>{if(chartIntervals.has(saved[i]))setIntervalForPane(p,saved[i]);});
       preferencesRead=true;
     }
-    for(const p of panes){show([],p,true);resetView(p);p.title.textContent=symbol;p.drawings.reload();}
+    for(const p of panes){show([],p,true);resetView(p);p.title.textContent=symbol;}
+    refreshDrawings();
     status.textContent='Waiting for selected trades'; timing.textContent='';
     messages=replay?{history:'Recorded scanner frames'}:{intraday:'Loading intraday history',daily:'Loading daily history'};labels();
     refreshAt=Date.now()+180000;

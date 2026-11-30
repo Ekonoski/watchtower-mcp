@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>Chart control regression check</title>
 <style>#linked-grid{display:grid;grid-template-columns:1fr 1fr}.linked-canvas{height:160px}.linked-heading{height:25px}</style>
-<pre id="result">Checking…</pre><div id="linked-grid"></div><div id="chart-status"></div><div id="chart-timing"></div><div id="chart-history-status"></div><div id="drawing-storage"></div>
+<pre id="result">Checking…</pre><div id="linked-grid"></div><div id="shared-levels"></div><div id="chart-status"></div><div id="chart-timing"></div><div id="chart-history-status"></div><div id="drawing-storage"></div>
 <script src="../dashboard/static/lightweight-charts.js"></script>
 <script src="../dashboard/static/chart-drawings.js"></script>
 <script src="../dashboard/static/linked-charts.js"></script>
@@ -37,7 +37,7 @@
     }
     checkRange(.01);
     draw.click();created[0].click({time:t+60,point:{y:48}});created[0].click({time:t+480,point:{y:78}});await frames();
-    const key='wt.chart.v1:'+user+':replay-lines:PENNY:60',saved=localStorage.getItem(key);
+    const key='wt.chart.v1:'+user+':replay-drawings:PENNY',saved=localStorage.getItem(key);
     assert(JSON.parse(saved).length===1&&!undo.disabled,'Drawing failed');
     function gold(){
       for(const c of first.querySelectorAll('canvas')){
@@ -54,12 +54,38 @@
     select('PENNY',.01);await frames();assert(localStorage.getItem(key)===saved && gold(),'Anchors moved after switching');
     assert(JSON.parse(localStorage.getItem('wt.chart.v1:'+user+':intervals'))[0]===60,'Timeframe preference missing');
     undo.click();await frames();assert(undo.disabled&&!gold(),'Undo failed');
-    const selects=document.querySelectorAll('#linked-grid select');
+    const selects=document.querySelectorAll('#linked-grid select[aria-label^=Timeframe]');
     selects[1].value='1800';selects[1].dispatchEvent(new Event('change'));
     ui.observe({...frame('PENNY',.01),history:[[t+910,.011,.011,.011,.011,10]]});
     assert(!document.querySelector('#chart-status').textContent.startsWith('10s'),'Hidden 10s reported');
     change('86400');await frames();change('10');await frames();
-    result.textContent='PASS · Price/time recenter in both directions, line paint, symbol and interval isolation, persistence, undo, timeframe changes and live updates.';
+    const sections=[...document.querySelectorAll('#linked-grid section')];
+    function pick(pane,kind){
+      const menu=sections[pane].querySelector('[aria-label^="Drawing tool"]');
+      menu.value=kind;menu.dispatchEvent(new Event('change'));
+    }
+    pick(3,'support');created[3].click({time:{year:2026,month:11,day:30},point:{y:65}});
+    await frames();
+    const levels=document.querySelector('#shared-levels');
+    assert(levels.textContent.includes('PENNY levels · Support $'),'Shared support price missing');
+    assert(sections.every(s=>!s.querySelectorAll('button')[1].disabled),'Daily level missing from intraday pane');
+    select('HIGH',188);await frames();assert(levels.hidden,'Shared level leaked across tickers');
+    select('PENNY',.01);await frames();assert(!levels.hidden,'Saved level failed to return');
+    sections[2].querySelectorAll('button')[1].click();assert(levels.hidden,'Removing a shared level left it on another pane');
+    const scaleTime=chart.timeScale(),last=t+890;
+    const lastIndex=scaleTime.timeToIndex(last);
+    pick(0,'ray');created[0].click({time:t+850,point:{y:60}});
+    created[0].click({point:{x:scaleTime.logicalToCoordinate(lastIndex+4),y:55}});await frames();
+    const ray=JSON.parse(localStorage.getItem(key))[0];
+    assert(ray.kind==='ray' && ray.anchors[1].time===last+40,'Future anchor time '+JSON.stringify(ray));
+    ui.observe({...frame('PENNY',.01),history:[[last+60,.011,.011,.011,.011,2]]});await frames();
+    assert(JSON.stringify(JSON.parse(localStorage.getItem(key))[0])===JSON.stringify(ray),'Future anchor changed after new trades');
+    assert(gold(),'Future ray disappeared after a gap in trades');
+    undo.click();
+    localStorage.setItem('wt.chart.v1:'+user+':replay-lines:IMPORT:86400',JSON.stringify([[{time:day,price:.01},{time:'2026-11-27',price:.01}]]));
+    select('IMPORT',.01);await frames();assert(levels.textContent.includes('Horizontal line $0.0100'),'Old daily horizontal missing');
+    select('PENNY',.01);await frames();
+    result.textContent='PASS · Price/time recenter in both directions, line paint, symbol and interval isolation, persistence, undo, timeframe changes live updates, shared daily levels, legacy import, and future rays.';
     localStorage.removeItem(key);localStorage.removeItem('wt.chart.v1:'+user+':intervals');
   }catch(e){result.textContent='FAIL · '+e.stack;}
 })();
