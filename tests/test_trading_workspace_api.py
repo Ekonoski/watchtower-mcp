@@ -49,4 +49,16 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
         response=await self.registry.routes['/dashboard/trading-assets/{asset}'](request)
         self.assertEqual(response.status_code,404)
 
+    async def test_scoped_stream_keeps_selected_view_and_health(self):
+        with patch.dict(os.environ,{'DASHBOARD_PASSWORD':'test-only-signing-secret','WATCHTOWER_LIVE_TAPE':''}):
+            request=self.request(api._session_token('test'),b'band=broader&view=companies')
+            with patch.object(request,'is_disconnected',new_callable=AsyncMock,return_value=False):
+                response=await self.route(request)
+                payload=json.loads((await anext(response.body_iterator)).split('data: ')[1])
+                self.assertEqual(set(payload['scanner']),{'broader'})
+                self.assertEqual(set(payload['scanner']['broader']),{'companies','warming','missing_day_reference'})
+                self.assertIn('recording',payload)
+                self.assertNotIn('alerts',payload)
+                await response.body_iterator.aclose()
+
 if __name__=='__main__':unittest.main()

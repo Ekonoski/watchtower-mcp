@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 ET=ZoneInfo('America/New_York')
 LIST_RULES='scanner-focus-v2-aggregate-leaders-top100-sampled1s'
-FAMILIES=('leaders','fresh','focus','volume','continuation')
+FAMILIES=('companies','leaders','fresh','focus','volume','continuation')
 
 
 class ListHistory:
@@ -59,7 +59,9 @@ class ListHistory:
                             'reason':'No longer in sampled top 100: eligibility, freshness, band or rank; not inferred as trade failure'})
                 views[band][family]={'tickers':[row['ticker'] for row in rows],
                     'total':view['total'],'omitted':view['omitted']}
-                if family == 'leaders':
+                if family == 'companies':
+                    views[band][family]['catalog'] = view['catalog']
+                if family in ('leaders','companies'):
                     # Other families can have a different price for the same ticker.
                     # Store the actual ranking fields alongside their order at checkpoints.
                     views[band][family]['rank_prices'] = [

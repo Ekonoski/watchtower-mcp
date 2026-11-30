@@ -8,6 +8,14 @@ def row(ticker='OLD', stamp=1000, price=5, change=15, move=4):
 
 
 class FocusTests(unittest.TestCase):
+    def test_company_leaders_filter_before_limit_and_keep_broad_view(self):
+        focus=ScannerFocus()
+        focus.company_symbols={'FGI'}
+        rows=[row('ETF', change=40),row('FGI', change=12.29)]
+        group=focus.views(rows,1000,limit=1)['broader']
+        self.assertEqual(group['leaders']['rows'][0]['ticker'],'ETF')
+        self.assertEqual(group['companies']['rows'][0]['ticker'],'FGI')
+
     def test_price_filter_precedes_cap(self):
         rows=[row(str(i), price=30, change=100+i) for i in range(150)]+[row('TARGET')]
         result=ScannerFocus().views(rows, 1000, limit=100)

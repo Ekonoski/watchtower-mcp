@@ -1920,6 +1920,12 @@ def register_routes(mcp) -> None:
         import re
         from analysis.live_tape import live_tape
         symbol = (request.query_params.get("symbol") or "").upper()
+        band = request.query_params.get("band")
+        view = request.query_params.get("view")
+        scoped = band is not None or view is not None
+        if scoped and (band not in ("preferred", "broader", "all") or
+                       view not in ("leaders", "companies", "fresh", "focus", "volume", "continuation", "alerts")):
+            return JSONResponse({"error": "invalid scanner view"}, status_code=400)
         if symbol and not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol):
             return JSONResponse({"error": "invalid symbol"}, status_code=400)
         await live_tape.ensure_started()
@@ -1931,7 +1937,16 @@ def register_routes(mcp) -> None:
                     yield 'event: auth\ndata: {}\n\n'
                     break
                 payload = live_tape.snapshot(symbol or None)
-                yield 'data: ' + json.dumps(payload, allow_nan=False) + '\n\n'
+                if scoped:
+                    # Send the complete selected view and its qualification evidence.
+                    # Recording and older clients still receive the full scanner.
+                    group = payload["scanner"][band]
+                    payload["scanner"] = {band: {k: v for k, v in group.items()
+                                                  if k in (view, "warming", "missing_day_reference")}}
+                    payload.pop("rows", None)
+                    if view != "alerts":
+                        payload.pop("alerts", None)
+                yield 'data: ' + json.dumps(payload, allow_nan=False, separators=(',', ':')) + '\n\n'
                 await asyncio.sleep(0.25)
         return StreamingResponse(frames(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
