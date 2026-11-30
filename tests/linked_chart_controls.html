@@ -188,7 +188,41 @@
     pointer('pointerdown');pointer('pointerup');
     host.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}));
     assert(records().length===1&&records()[0].id===originals[1].id,'Keyboard deleted wrong drawing');
-    result.textContent='PASS · All eight tools, shared trend pricing, ticker persistence, older-ray selection, undo move, delete selected, undo delete, keyboard delete, and ray label removal.';
+    const toolbox=first.querySelector('.drawing-toolbox'),lock=toolbox.querySelector('[data-mode="drawLocked"]');
+    lock.click();assert(sections.every(s=>s.querySelector('button[title^="Undo"]').disabled),'Lock failed across panes');
+    lock.click();
+    for(const [kind,ys] of Object.entries({fib:[40,80],measure:[40,80],long:[60,75,40],short:[60,40,85],abcd:[40,60,45,75],upArrow:[60],downArrow:[65]})){
+      pick(0,kind);
+      ys.forEach((y,i)=>created[0].click({time:t+60*(i+1),point:{y}}));
+      assert(records().at(-1).kind===kind && records().at(-1).anchors.length===ys.length,'Failed to place '+kind);
+      await frames();undo.click();
+    }
+    const savedPrompt=window.prompt;window.prompt=()=> 'Premarket high';
+    pick(0,'text');created[0].click({time:t+60,point:{y:45}});
+    assert(records().at(-1).text==='Premarket high','Missing annotation');undo.click();window.prompt=savedPrompt;
+    pick(0,'brush');pointer('pointerdown');pointer('pointermove',12);pointer('pointermove',18);pointer('pointerup',18);
+    assert(records().at(-1).kind==='brush' && records().at(-1).anchors.length>=2,'Freehand stroke missing');undo.click();
+    const settings=i=>[...sections[i].querySelectorAll('button')].find(b=>b.textContent==='Indicators & style').click();
+    settings(0);
+    const dialog=document.querySelector('.chart-settings'),form=dialog.querySelector('form'),f=form.elements;
+    const choose=(field,value)=>{field.value=value;field.dispatchEvent(new Event('change',{bubbles:true}));};
+    f.vwap.click();f.macd.click();choose(f.style,'line');f.templateName.value='Premarket';f.saveTemplate.click();
+    assert(chart.panes().length===1 && !first.querySelector('.study-legend').textContent.includes('MACD'),'Hidden MACD pane still occupies space');
+    assert(first.querySelector('.vwap-status').textContent.includes('unavailable in scanner replay'),'Replay VWAP provenance missing');
+    dialog.close();await frames();settings(1);choose(f.templates,'Premarket');
+    assert(f.vwap.checked && !f.macd.checked && f.style.value==='candles','Per-pane indicator template failed');
+    f.macd.click();assert(created[1].chart.panes().length===2,'MACD pane did not return');
+    dialog.close();await frames();settings(3);
+    assert(f.vwap.disabled,'Daily session VWAP should be disabled');dialog.close();await frames();
+    window.fetch=async url=>{
+      const query=new URL(url,location.href).searchParams,period=query.get('period');
+      return {ok:true,json:async()=>({symbol:'VWTEST',session:day,period,cutoff:t+120,
+        bars:period==='vwap'||period==='intraday'?[[t,1,3,1,2,70,2],[t+60,2,4,1,3,30,3]]:[]})};
+    };
+    ui.select('VWTEST',day,false);await frames();
+    assert(first.querySelector('.vwap-status').textContent.includes('$2.30'),'Verified historical VWAP missing');
+    assert(first.querySelector('.vwap-status').textContent.includes('10:02:00'),'VWAP source time missing');
+    result.textContent='PASS · Shared drawings, Fibonacci, ruler, positions, ABCD, brush, text, arrows, drawing lock, per-pane chart styles, MACD toggling, cross-pane templates, replay handling and timestamped session VWAP.';
     localStorage.removeItem(key);localStorage.removeItem('wt.chart.v1:'+user+':intervals');
   }catch(e){result.textContent='FAIL · '+e.stack;}
 })();

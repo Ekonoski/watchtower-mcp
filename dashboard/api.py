@@ -1904,7 +1904,7 @@ def register_routes(mcp) -> None:
         params = request.query_params
         symbol, period = params.get("symbol", ""), params.get("period", "")
         import re
-        if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol) or period not in ("daily", "intraday", "prior5m"):
+        if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", symbol) or period not in ("daily", "intraday", "prior5m","vwap"):
             return JSONResponse({"error": "Invalid symbol or period"}, status_code=400)
         try:
             data = await chart_history(symbol, period)

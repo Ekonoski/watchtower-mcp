@@ -30,3 +30,11 @@ assert.equal(jump.fast,10+2/9);assert.equal(jump.slow,10+2/22);
 assert.ok(Math.abs(jump.macd-(2/13-2/27))<1e-12);
 assert.equal(jump.signal,jump.macd/5);
 
+{
+  const {sessionVwap,vwapByInterval}=require('../dashboard/static/linked-charts.js');
+  const rows=[[600,1,4,1,2,70,2],[660,3,4,1,3,30,3],[720,2,2,2,2,0],
+    [780,4,5,2,4,100,4],[840,5,5,5,5,5],[900,2,3,2,3,20,3]];
+  const points=sessionVwap(rows);
+  require('node:assert/strict').deepEqual(vwapByInterval(points,60,[600,660,780,840]),[{time:600,value:2},{time:660,value:2.3},{time:780,value:3.15}]);
+  require('node:assert/strict').deepEqual(vwapByInterval(points,10,[600,650,710,830]),[{time:650,value:2},{time:710,value:2.3},{time:830,value:3.15}]);
+}
