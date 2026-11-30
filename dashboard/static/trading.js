@@ -207,10 +207,61 @@ if(typeof document!=='undefined') (()=>{
     if(rec?.lists)$('status-detail').textContent+=` · List recording: ${rec.lists.state}${rec.lists.error?' · '+rec.lists.error:''}`;
     if(rec?.continuation)$('status-detail').textContent+=` · Continuations: ${rec.continuation.state}, ${rec.continuation.runner_count??0} recent runners${rec.continuation.reason?' · '+rec.continuation.reason:''}`;
   }
+  function renderRecent(group,query,direction){
+    const section=$('recent-movers'),body=$('recent-body');
+    section.hidden=feed!=='fresh';
+    section.parentElement.classList.toggle('with-recent',!section.hidden);
+    if(section.hidden)return;
+    const hits=group?.recent_movers,now=effectiveNow();
+    const pending=new Map((hits||[]).filter(hit=>direction!=='down' && hit.ticker.includes(query) &&
+      now-hit.market_at<300).map(hit=>[hit.ticker,hit]));
+    const count=pending.size;
+    // Keep occupied DOM rows and their buttons in place. Reuse vacant slots
+    // before appending and only remove empty rows at the bottom.
+    const vacant=[];
+    for(const tr of body.rows){
+      const hit=pending.get(tr.dataset.ticker);
+      if(hit){updateRecentRow(tr,hit,now);pending.delete(hit.ticker);}
+      else{
+        if(tr.dataset.ticker){tr.replaceChildren();delete tr.dataset.ticker;}
+        vacant.push(tr);
+      }
+    }
+    let nextSlot=0;
+    for(const hit of pending.values())updateRecentRow(vacant[nextSlot++]||body.insertRow(),hit,now);
+    while(body.rows.length && !body.lastElementChild.dataset.ticker)body.deleteRow(-1);
+    $('recent-empty').hidden=count>0;
+    if(!count)$('recent-empty').textContent=Array.isArray(hits)?
+      'No matching movers in the last five minutes.':'Recent mover history unavailable.';
+  }
+  function updateRecentRow(tr,hit,now){
+    if(!tr.dataset.ticker){
+      tr.dataset.ticker=hit.ticker;
+      const button=document.createElement('button');
+      button.type='button';button.dataset.symbol=hit.ticker;button.textContent=hit.ticker;
+      tr.insertCell().append(button);tr.insertCell();tr.insertCell();
+    }
+    tr.classList.toggle('selected',hit.ticker===selection);
+    const signal=tr.cells[1],news=tr.cells[2];
+    const signalHtml=price(hit.price)+' · '+pct(hit.move_1m)+'<small>'+et(hit.market_at)+' ET</small>';
+    if(signal.rendered!==signalHtml){signal.innerHTML=signalHtml;signal.rendered=signalHtml;}
+    const story=newsByTicker.get(hit.ticker)?.find(s=>s.published_at<=now && now-s.published_at<=86400);
+    const label=story?.headline || (!marketNews || Date.now()<newsRetryAfter?'News unavailable':'No matched headline');
+    const href=story?.url && /^https?:\/\//i.test(story.url)?story.url:'';
+    const stamp=story?et(story.published_at)+' ET · '+story.sources.join(' / '):'';
+    if(news.headline===label && news.hrefValue===href && news.stamp===stamp)return;
+    const headline=document.createElement(href?'a':'span');
+    headline.className='recent-headline';headline.textContent=label;headline.title=label;
+    if(href){headline.href=href;headline.target='_blank';headline.rel='noopener noreferrer';}
+    const source=document.createElement('small');source.textContent=stamp;source.title=stamp;
+    news.replaceChildren(headline,source);
+    Object.assign(news,{headline:label,hrefValue:href,stamp});
+  }
   function renderRows(){
     if(!frame)return;
     const query=$('symbol-search').value.trim().toUpperCase(),direction=$('move-filter').value;
     const band=$('price-band').value, group=frame.scanner?.[band], view=group?.[feed];
+    renderRecent(group,query,direction);
     const bounds=$('price-band').selectedOptions[0].dataset;
     const low=Number(bounds.min??0),high=Number(bounds.max??Infinity);
     let rows=feed==='alerts'?[...(frame.alerts||[])]:[...(view?.rows||[])];
@@ -375,7 +426,7 @@ if(typeof document!=='undefined') (()=>{
     if(!frame?.preview)connect();
     renderRows();
   }
-  $('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
+  $('recent-body').onclick=$('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
   $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};
   $('move-filter').onchange=()=>{discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);renderRows();};
   $('price-band').onchange=changeView;

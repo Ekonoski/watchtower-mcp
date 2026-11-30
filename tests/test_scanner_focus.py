@@ -8,6 +8,22 @@ def row(ticker='OLD', stamp=1000, price=5, change=15, move=4):
 
 
 class FocusTests(unittest.TestCase):
+    def test_recent_movers_hold_only_qualifying_hits_in_each_band(self):
+        focus=ScannerFocus()
+        focus.observe(row('DAY', move=1))
+        focus.observe(row('LATE'), received_at=1016)
+        focus.observe(row('FIRST', price=2, move=3))
+        focus.observe(row('NEXT', stamp=1001))
+        focus.observe(row('FIRST', stamp=1010, price=2.5, move=1))
+        focus.observe(row('NEXT', stamp=1200, price=21, move=6))
+        focus.reset()
+        hits=focus.recent_movers('one_to_twenty',1299)
+        self.assertEqual([(h['ticker'],h['price'],h['market_at']) for h in hits],
+                         [('FIRST',2,1000),('NEXT',5,1001)])
+        self.assertEqual([h['ticker'] for h in focus.recent_movers('one_to_twenty',1300)],['NEXT'])
+        self.assertEqual(focus.recent_movers('one_to_twenty',1301),[])
+        self.assertEqual(focus.recent_movers('all',1301)[0]['market_at'],1200)
+
     def test_one_to_twenty_includes_endpoints_before_ranking(self):
         rows = [row(str(p), price=p, change=gain, move=gain) for p, gain in
                 [(0.99, 90), (1, 30), (2.99, 20), (20, 10), (20.01, 80)]]

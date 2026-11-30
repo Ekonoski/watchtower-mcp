@@ -97,14 +97,14 @@ class TapeBook:
                 'rvol_5m':rv,'reference_errors':dict(self.reference_errors.get(ticker,{})),
                 'inputs_observed_at':now}
 
-    def reset_windows(self):
+    def reset_windows(self, new_session=False):
         self.window_generation+=1
         # A disconnect is a history hole, not a quiet market.
         self.history.clear()
         self.cooled.clear()
         self.warm_since = None
         self.trade_sequence.clear()
-        self.focus.reset()
+        self.focus.reset(new_session)
         self.aggregate_windows.reset()
         self.observed_highs.clear()
         for row in self.rows.values():
@@ -193,7 +193,7 @@ class TapeBook:
             if self.previous_close_session is not None and self.previous_close_session!=day:
                 self.previous_close.clear()
             self.rows.clear()
-            self.reset_windows()
+            self.reset_windows(new_session=True)
             self.alerts.clear()
             self.session = day
         old = self.rows.get(symbol)
@@ -245,7 +245,7 @@ class TapeBook:
              'high_reference_at':ref.get('as_of') if ref_high is not None else None,
              'hod_coverage':'unverified: observed trades and any dated provider daily high; not a qualified HOD alert'}
         self.rows[symbol]=row
-        self.focus.observe(row)
+        self.focus.observe(row, now)
         for seconds,field,threshold in ((300,'move_5m',5),(600,'move_10m',10)):
             change=row[field]
             if change is None:
