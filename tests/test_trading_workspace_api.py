@@ -97,6 +97,30 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['quotes']['RUN']['price'],3.8)
             self.assertEqual(result['quotes']['RUN']['volume'],0)
 
+    async def test_volume_sort_covers_whole_session_and_missing_is_last(self):
+        from datetime import datetime
+        from analysis.live_tape import live_tape, ET
+        book=live_tape.book
+        route=self.registry.routes['/api/trading/mover-log']
+        hits={f'T{i}':dict(ticker=f'T{i}',first_sequence=i+1,sequence=i+1) for i in range(45)}
+        hits['T1']['volume']=42
+        def volume(ticker,now):
+            i=int(ticker[1:])
+            return {'volume':None if i in (1,2) else i,'volume_market_at':None}
+        async def page(params):
+            return json.loads((await route(self.request(query=b'band=preferred'+params))).body)
+        with patch.object(api,'_is_authed',return_value=True), patch.dict(book.focus.session_names,preferred=hits), \
+             patch.object(book,'session',datetime.now(ET).date().isoformat()), patch.object(book,'day_volume',side_effect=volume):
+            ranked=await page(b'&sort=volume&direction=descending')
+            self.assertEqual([r['ticker'] for r in ranked['rows'][:4]],['T44','T43','T1','T42'])
+            self.assertEqual(ranked['next'],40)
+            self.assertEqual(len(ranked['quotes']),40)
+            tail=await page(b'&sort=volume&direction=descending&before=40')
+            self.assertEqual(tail['rows'][-1]['ticker'],'T2')
+            asc=await page(b'&sort=volume&direction=ascending')
+            self.assertEqual(asc['rows'][0]['ticker'],'T0')
+            self.assertEqual((await page(b''))['rows'][:3],list(hits.values())[:3])
+
     async def test_leaders_can_observe_moving_now_in_the_same_stream(self):
         row = dict(ticker="APUS", market_at=35, price=5, move_1m=7, security_type="CS")
         group = {"leaders": {"rows": []}, "fresh": {"rows": [{**row, "unrelated": 3}],

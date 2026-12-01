@@ -1978,18 +1978,51 @@ def register_routes(mcp) -> None:
                                     if names else book.focus.session_updates[band])
         cursor_key='first_sequence' if names else 'sequence'
         hide=request.query_params.get('hide_etfs')=='1'
-        hits=[r for r in saved if (not before or (r[cursor_key]>before if names else r[cursor_key]<before)) and
-              (not hide or (r.get('security_type')!='ETF' and book.security_type(r['ticker'])!='ETF'))]
-        page=hits[:40]
+        sort=request.query_params.get('sort')
+        direction=request.query_params.get('direction','descending')
+        sort_keys={'symbol','volume','price','age','first_at','observed_at','signal_price'}
+        if sort is not None and (sort not in sort_keys or direction not in ('ascending','descending')):
+            return JSONResponse({'error':'Invalid mover sort'},status_code=400)
+        hits=[r for r in saved if not hide or
+              (r.get('security_type')!='ETF' and book.security_type(r['ticker'])!='ETF')]
         quotes={}
-        for hit in page:
-            ticker=hit['ticker']
-            if ticker in quotes or book.session!=session:continue
-            quote=book.rows.get(ticker) or {}
-            quotes[ticker]={'price':quote.get('price'),'market_at':quote.get('market_at'),
-                            'price_kind':quote.get('price_kind'),**book.day_volume(ticker,now)}
+        def quote_for(ticker):
+            if ticker not in quotes:
+                quote=book.rows.get(ticker) or {}
+                quotes[ticker]={'price':quote.get('price'),'market_at':quote.get('market_at'),
+                                'price_kind':quote.get('price_kind'),**book.day_volume(ticker,now)}
+            return quotes[ticker]
+
+        if sort:
+            def value(hit):
+                if sort=='symbol':return hit['ticker']
+                if sort=='signal_price':return hit.get('price')
+                if sort in ('first_at','observed_at'):return hit.get(sort)
+                quote=quote_for(hit['ticker'])
+                if sort=='volume':
+                    return quote['volume'] if quote['volume'] is not None else hit.get('volume')
+                if sort=='age':
+                    at=quote['market_at']
+                    return max(0,now-at) if at is not None else None
+                return quote['price']
+            # Sort the complete retained list before paging. Preserve default order on ties.
+            known,missing=[],[]
+            for hit in hits:
+                key=value(hit)
+                if key is None:missing.append(hit)
+                else:known.append((key,hit))
+            known.sort(key=lambda item:item[0],reverse=direction=='descending')
+            ordered=[hit for _,hit in known]+missing
+            page=ordered[before:before+40]
+            next_cursor=before+40 if before+40<len(ordered) else None
+        else:
+            if before:
+                hits=[r for r in hits if (r[cursor_key]>before if names else r[cursor_key]<before)]
+            page=hits[:40]
+            next_cursor=page[-1][cursor_key] if len(hits)>40 else None
+        page_quotes={r['ticker']:quote_for(r['ticker']) for r in page}
         return JSONResponse({'session':session,'run':str(book.started_ns),
-            'rows':page,'quotes':quotes,'next':page[-1][cursor_key] if len(hits)>40 else None,
+            'rows':page,'quotes':page_quotes,'next':next_cursor,
             'stream_state':live_tape.state},
             headers={'Cache-Control':'no-store'})
 

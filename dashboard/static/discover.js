@@ -53,6 +53,27 @@ const Discover = (() => {
       }
     }
   }
+  function bindSort(header,read,change,labelFor=th=>th.dataset.label){
+    function sync(){
+      const sort=read();
+      for(const th of header.cells){
+        const active=th.dataset.key===sort?.key;
+        if(active)th.setAttribute('aria-sort',sort.direction);else th.removeAttribute('aria-sort');
+        const label=labelFor(th)+(active?(sort.direction==='ascending'?' ↑':' ↓'):'');
+        if(th.firstElementChild.textContent!==label)th.firstElementChild.textContent=label;
+      }
+      header.dataset.sortKey=sort?.key||'';header.dataset.sortDir=sort?.direction||'';
+    }
+    header.addEventListener('click',e=>{
+      const key=e.target.closest('button')?.closest('th')?.dataset.key;
+      if(!key)return;
+      const first=['symbol','age'].includes(key)?'ascending':'descending',sort=read();
+      const second=first==='ascending'?'descending':'ascending';
+      change(sort?.key!==key?{key,direction:first}:sort.direction===first?{key,direction:second}:null);
+      sync();
+    });
+    return sync;
+  }
   function sortRows(rows,sort,valueFor){
     if(!sort)return rows;
     const values=rows.map(row=>({row,value:valueFor(row,sort.key)}));
@@ -95,24 +116,9 @@ const Discover = (() => {
     let sort=prefs.sort||null;
     $('dock-position').value=['above','below'].includes(prefs.dock)?prefs.dock:'off';
     let moveTitle='1 MIN';
-    function syncSort(){
-      for(const th of header.cells){
-        const active=th.dataset.key===sort?.key;
-        if(active)th.setAttribute('aria-sort',sort.direction);else th.removeAttribute('aria-sort');
-        const button=th.firstElementChild;
-        const label=th.dataset.key==='move'?moveTitle:th.dataset.label;
-        const text=label+(active?(sort.direction==='ascending'?' ↑':' ↓'):'');
-        if(button.textContent!==text)button.textContent=text;
-      }
-      header.dataset.sortKey=sort?.key||'';header.dataset.sortDir=sort?.direction||'';
-    }
-    header.addEventListener('click',e=>{
-      const key=e.target.closest('button')?.closest('th')?.dataset.key;
-      if(!key)return;
-      const first=['symbol','age'].includes(key)?'ascending':'descending';
-      sort=sort?.key!==key?{key,direction:first}:sort.direction===first?{key,direction:first==='ascending'?'descending':'ascending'}:null;
-      prefs.sort=sort;save();syncSort();repaint();
-    });
+    const syncSort=bindSort(header,()=>sort,next=>{
+      sort=next;prefs.sort=sort;save();repaint();
+    },th=>th.dataset.key==='move'?moveTitle:th.dataset.label);
     const options=$('column-options');
     function applyColumns(){
       for(const [key,label] of Object.entries(fields)){
@@ -266,6 +272,6 @@ const Discover = (() => {
       initialView:(popped && params.get('view'))||prefs.view,initialBand:(popped && params.get('band'))||prefs.band,
       initialDirection:prefs.direction};
   }
-  return {create,metric,metricValue,newsAge,sortRows};
+  return {create,metric,metricValue,newsAge,sortRows,bindSort};
 })();
 if(typeof module!=='undefined')module.exports=Discover;
