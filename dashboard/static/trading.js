@@ -307,6 +307,23 @@ if(typeof document!=='undefined') (()=>{
     if(rec?.lists)$('status-detail').textContent+=` · List recording: ${rec.lists.state}${rec.lists.error?' · '+rec.lists.error:''}`;
     if(rec?.continuation)$('status-detail').textContent+=` · Continuations: ${rec.continuation.state}, ${rec.continuation.runner_count??0} recent runners${rec.continuation.reason?' · '+rec.continuation.reason:''}`;
   }
+  function sortablePanel(bodyId,keys,refresh){
+    const header=$(bodyId).closest('table').tHead.rows[0];
+    let sort=null;
+    [...header.cells].forEach((th,i)=>{
+      const button=document.createElement('button');
+      th.scope='col';th.dataset.key=keys[i];th.dataset.label=th.textContent;
+      button.type='button';button.title='Sort by '+th.textContent+'. Click again to reverse, then restore the original order.';
+      th.replaceChildren(button);
+    });
+    const sync=Discover.bindSort(header,()=>sort,next=>{sort=next;refresh();});
+    sync();
+    return ()=>sort;
+  }
+  const recentSort=sortablePanel('recent-body',['symbol','market_at','news'],renderRows);
+  const dockSort=sortablePanel('dock-body',['symbol','price','move_1m','market_at'],renderDock);
+  const daySort=sortablePanel('day-body',['symbol','volume','price','age','first_at','observed_at','signal_price'],refreshDayLog);
+  let recentSequence=0;
   function renderRecent(group,query,direction){
     const section=$('recent-movers'),body=$('recent-body');
     section.hidden=feed!=='fresh';
@@ -323,12 +340,16 @@ if(typeof document!=='undefined') (()=>{
       else tr.remove();
     }
     for(const hit of pending.values())updateRecentRow(body.insertRow(),hit,now);
+    const original=[...body.rows].sort((a,b)=>a.firstSeenOrder-b.firstSeenOrder);
+    const ordered=Discover.sortRows(original,recentSort(),(tr,key)=>tr.sortValues[key]);
+    ordered.forEach((tr,i)=>{if(body.rows[i]!==tr)body.insertBefore(tr,body.rows[i]);});
     $('recent-empty').hidden=count>0;
     if(!count)$('recent-empty').textContent=Array.isArray(hits)?
       'No matching movers in the last five minutes.':'Recent mover history unavailable.';
   }
   function updateRecentRow(tr,hit,now){
     if(!tr.dataset.ticker){
+      tr.firstSeenOrder=++recentSequence;
       tr.dataset.ticker=hit.ticker;
       const button=document.createElement('button');
       button.type='button';button.dataset.symbol=hit.ticker;button.textContent=hit.ticker;
@@ -341,6 +362,7 @@ if(typeof document!=='undefined') (()=>{
     const signalHtml=price(hit.price)+' · '+pct(hit.move_1m)+'<small>'+et(hit.market_at)+' ET</small>';
     if(signal.rendered!==signalHtml){signal.innerHTML=signalHtml;signal.rendered=signalHtml;}
     const story=!frame.preview && newsByTicker.get(hit.ticker)?.find(s=>s.published_at<=now && now-s.published_at<=86400);
+    tr.sortValues={symbol:hit.ticker,market_at:hit.market_at,news:story?.published_at};
     const label=story?.headline || (frame.preview?'Recorded news unavailable':!marketNews || newsRefreshFailed?'News unavailable':'No matched headline');
     const href=story?.url && /^https?:\/\//i.test(story.url)?story.url:'';
     const age=Discover.newsAge(story,now);
@@ -373,7 +395,7 @@ if(typeof document!=='undefined') (()=>{
       if(primaryList.previousElementSibling!==dock)primaryList.before(dock);
     }else if(primaryList.nextElementSibling!==dock)primaryList.after(dock);
     const view=frame?.scanner?.[$('price-band').value]?.fresh;
-    const rows=(view?.rows||[]).filter(visibleInstrument);
+    const rows=Discover.sortRows((view?.rows||[]).filter(visibleInstrument),dockSort(),(r,key)=>key==='symbol'?r.ticker:r[key]);
     const stale=connectionLost||(!frame?.preview && (frame?.state!=='receiving'||Date.now()/1000-frame?.sent_at>3));
     $('dock-status').textContent=!view?'Waiting for feed':stale?'Feed interrupted':frame.preview?'Replay':
       rows.length?rows.length+' moving'+(view.omitted?' · '+view.omitted+' omitted':''):'No qualifying movers';
@@ -597,7 +619,7 @@ if(typeof document!=='undefined') (()=>{
     renderRows();
   };
   let dayKey='',dayCursors=[0],dayNext=null,dayRun='',dayBusy=false;
-  function logKey(){return [$('price-band').value,$('hide-etfs').checked,$('day-mode').value].join('/');}
+  function logKey(){return [$('price-band').value,$('hide-etfs').checked,$('day-mode').value,daySort()?.key,daySort()?.direction].join('/');}
   async function refreshDayLog(){
     if(dayBusy||document.hidden||!$('day-movers').open)return;
     if(frame?.preview){$('day-status').textContent='Mover log unavailable in replay';$('day-body').replaceChildren();return;}
@@ -606,6 +628,8 @@ if(typeof document!=='undefined') (()=>{
     const cursor=dayCursors.at(-1);
     const params=new URLSearchParams({band:$('price-band').value,mode:$('day-mode').value,before:cursor});
     if($('hide-etfs').checked)params.set('hide_etfs','1');
+    const sort=daySort();
+    if(sort){params.set('sort',sort.key);params.set('direction',sort.direction);}
     dayBusy=true;
     try{
       const resp=await fetch('/api/trading/mover-log?'+params);
@@ -638,9 +662,9 @@ if(typeof document!=='undefined') (()=>{
       for(const tr of existing.values())tr.remove();
       const state=data.stream_state;
       $('day-status').textContent=data.session+' · '+state+' · '+(data.rows.length?
-        (names?'First-seen order':'Latest updates first'):'No recorded movers on this page')+' · Since worker start';
+        (sort?'Sorted by '+$('day-body').closest('table').querySelector('th[aria-sort]').dataset.label+' · '+sort.direction:names?'First-seen order':'Latest updates first'):'No recorded movers on this page')+' · Since worker start';
     }catch{$('day-status').textContent='Mover log unavailable · displayed values are from the last refresh';}
-    finally{dayBusy=false;$('day-next').disabled=dayNext==null;$('day-back').disabled=dayCursors.length===1;}
+    finally{dayBusy=false;if(scope!==logKey())refreshDayLog();$('day-next').disabled=dayNext==null;$('day-back').disabled=dayCursors.length===1;}
   }
   $('day-body').onclick=$('mover-body').onclick;
   $('day-next').onclick=()=>{if(dayNext!=null&&!dayBusy){dayCursors.push(dayNext);dayNext=null;refreshDayLog();}};
