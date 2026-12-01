@@ -1862,6 +1862,26 @@ def _fmp_description(ticker: str) -> str:
     return ""
 
 
+def _profile_country(ticker: str) -> str | None:
+    """Read the provider's profile country for this exact security."""
+    import requests
+
+    key = os.environ.get("FMP_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("Company profile feed is unconfigured")
+    response = requests.get(f"{_FMP_BASE}/profile", params={"symbol": ticker, "apikey": key}, timeout=5)
+    response.raise_for_status()
+    rows = response.json()
+    if not isinstance(rows, list):
+        raise ValueError("Invalid company profile response")
+    for row in rows:
+        if row.get("symbol") == ticker:
+            country = (row.get("country") or "").strip().upper()
+            if len(country) == 2 and country.isascii() and country.isalpha():
+                return country
+    return None
+
+
 def register_routes(mcp) -> None:
     """Attach all dashboard routes to the FastMCP instance. Must be called
     before mcp.streamable_http_app() builds the Starlette app."""
@@ -1879,6 +1899,23 @@ def register_routes(mcp) -> None:
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(os.path.join(_STATIC_DIR, asset),
                             headers={"Cache-Control": "no-cache"})
+
+    @mcp.custom_route("/api/trading/profile-country", methods=["GET"])
+    async def trading_profile_country(request: Request):
+        if not _is_authed(request):
+            return _unauthorized()
+        import re
+        ticker = request.query_params.get("symbol", "")
+        if not re.fullmatch(r"[A-Z0-9.\-]{1,16}", ticker):
+            return JSONResponse({"error": "Invalid ticker"}, status_code=400)
+        try:
+            country = await asyncio.to_thread(_profile_country, ticker)
+        except Exception as exc:
+            # Provider request exceptions can include a credential in their URL.
+            log.warning("Profile country unavailable for %s (%s)", ticker, type(exc).__name__)
+            return JSONResponse({"error": "Company profile feed unavailable"}, status_code=503)
+        return JSONResponse({"ticker": ticker, "country": country},
+                            headers={"Cache-Control": "private, max-age=" + ("3600" if country else "60")})
 
     @mcp.custom_route("/api/trading/short-references", methods=["GET"])
     async def trading_short_references(request: Request):

@@ -57,6 +57,24 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(json.loads(response.body)['APUS']['interest_shares'],0)
                 read.assert_called_once_with(['APUS'])
 
+    async def test_country_uses_matching_profile_and_preserves_missing(self):
+        route = self.registry.routes['/api/trading/profile-country']
+        with patch.dict(os.environ, {'FMP_API_KEY':'test'}), patch('requests.get') as get:
+            with patch.object(api, '_is_authed', return_value=False):
+                self.assertEqual((await route(self.request(query=b'symbol=ABC'))).status_code, 401)
+            with patch.object(api, '_is_authed', return_value=True):
+                self.assertEqual((await route(self.request(query=b'symbol=../'))).status_code, 400)
+                get.assert_not_called()
+                rows = [{'symbol':'OTHER','country':'US'}, {'symbol':'ABC','country':'SG','exchange':'NASDAQ'}]
+                get.return_value.json.return_value = rows
+                response = await route(self.request(query=b'symbol=ABC'))
+                self.assertEqual(json.loads(response.body), {'ticker':'ABC','country':'SG'})
+                rows.pop()
+                response = await route(self.request(query=b'symbol=ABC'))
+                self.assertIsNone(json.loads(response.body)['country'])
+                get.side_effect = TimeoutError()
+                self.assertEqual((await route(self.request(query=b'symbol=ABC'))).status_code, 503)
+
     async def test_assets_are_allowlisted(self):
         request=self.request();request.scope['path_params']={'asset':'../.env'}
         response=await self.registry.routes['/dashboard/trading-assets/{asset}'](request)
