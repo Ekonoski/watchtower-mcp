@@ -66,11 +66,11 @@ def _fetch_gex_chain(ticker: str) -> tuple:
     contract with OI inside the expiry window."""
     from itertools import islice
     from datetime import datetime
+    from urllib.parse import quote, urlencode
     from zoneinfo import ZoneInfo
-    from analysis.polygon_data import get_client
-    client = get_client()
-    if not client:
-        return None, []
+    from analysis.scanner_reference_data import Providers
+
+    provider = Providers(os.environ.get("POLYGON_API_KEY") or os.environ.get("MASSIVE_API_KEY"))
     et_now = datetime.now(ZoneInfo("America/New_York"))
     today = et_now.date()
     # After the close, same-day expirations are dead OI — the snapshot
@@ -78,32 +78,36 @@ def _fetch_gex_chain(ticker: str) -> tuple:
     # they're the biggest piles on the board. Counting them would hand
     # Monday a map full of phantom walls.
     start = today + timedelta(days=1) if et_now.hour >= 16 else today
+    query = urlencode({
+        "expiration_date.gte": start.isoformat(),
+        "expiration_date.lte": (today + timedelta(days=EXP_WINDOW_DAYS)).isoformat(),
+        "limit": 250,
+    })
+    url = f"https://api.massive.com/v3/snapshot/options/{quote(ticker, safe='')}?{query}"
     spot = None
     out = []
-    try:
-        snaps = islice(client.list_snapshot_options_chain(
-            ticker,
-            params={
-                "expiration_date.gte": start.isoformat(),
-                "expiration_date.lte": (today + timedelta(
-                    days=EXP_WINDOW_DAYS)).isoformat(),
-                "limit": 250,
-            },
-        ), MAX_CONTRACTS)
-        for s in snaps:
-            det = getattr(s, "details", None)
-            if det is None:
+    remaining = MAX_CONTRACTS
+    seen = set()
+    while url and remaining:
+        if url in seen:
+            raise RuntimeError("Massive options chain returned a repeated page")
+        seen.add(url)
+        page = provider.get(url)
+        snapshots = page.get("results", [])
+        if not isinstance(snapshots, list):
+            raise ValueError("Massive options chain results must be a list")
+        for snapshot in islice(snapshots, remaining):
+            det = snapshot.get("details")
+            if not det:
                 continue
             if spot is None:
-                ua = getattr(s, "underlying_asset", None)
-                spot = getattr(ua, "price", None) if ua else None
-            oi = getattr(s, "open_interest", None)
-            greeks = getattr(s, "greeks", None)
-            gamma = getattr(greeks, "gamma", None) if greeks else None
-            iv = getattr(s, "implied_volatility", None)
-            strike = getattr(det, "strike_price", None)
-            ctype = str(getattr(det, "contract_type", "")).lower()
-            exp = str(getattr(det, "expiration_date", ""))
+                spot = (snapshot.get("underlying_asset") or {}).get("price")
+            oi = snapshot.get("open_interest")
+            gamma = (snapshot.get("greeks") or {}).get("gamma")
+            iv = snapshot.get("implied_volatility")
+            strike = det.get("strike_price")
+            ctype = str(det.get("contract_type", "")).lower()
+            exp = str(det.get("expiration_date", ""))
             if not oi or not strike or ctype not in ("call", "put"):
                 continue
             try:
@@ -116,8 +120,8 @@ def _fetch_gex_chain(ticker: str) -> tuple:
                         "oi": int(oi),
                         "gamma": float(gamma) if gamma is not None else None,
                         "is_call": ctype == "call"})
-    except Exception as e:
-        log.warning(f"[gex] chain fetch {ticker} failed: {e}")
+        remaining -= min(remaining, len(snapshots))
+        url = page.get("next_url")
     return spot, out
 
 
@@ -542,7 +546,7 @@ def run_gex_scan(as_of=None) -> dict:
     except Exception as e:
         log.warning(f"[gex] snapshot spots unavailable, using daily closes: {e}")
     as_of = as_of or iv_session_date()
-    stored, thin = 0, []
+    thin, failed = [], []
     rows = []
     grids = []          # (ticker, g) for the drift set — strike x expiry
     log.info(f"[gex] scanning {len(names)} candidates...")
@@ -553,6 +557,7 @@ def run_gex_scan(as_of=None) -> dict:
             try:
                 g = f.result()
             except Exception as e:
+                failed.append(t)
                 log.warning(f"[gex] {t} failed: {e}")
                 continue
             if not g:
@@ -564,6 +569,7 @@ def run_gex_scan(as_of=None) -> dict:
                          json.dumps(_strength_blob(g))))
             if t in DRIFT_TICKERS:
                 grids.append((t, g))
+    stored = 0
     if rows:
         conn = _conn()
         try:
@@ -596,6 +602,7 @@ def run_gex_scan(as_of=None) -> dict:
         finally:
             conn.close()
     log.info(f"[gex] stored {stored} names for {as_of} "
-             f"({len(thin)} thin/skipped) in {time.time()-t0:.0f}s")
+             f"({len(thin)} thin/skipped, {len(failed)} failed) in {time.time()-t0:.0f}s")
     return {"stored": stored, "as_of": str(as_of),
-            "thin_count": len(thin), "thin_sample": thin[:15]}
+            "thin_count": len(thin), "thin_sample": thin[:15],
+            "failed_count": len(failed)}

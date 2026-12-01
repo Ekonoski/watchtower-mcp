@@ -13,10 +13,12 @@ import datetime as dt
 import inspect
 import os
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from analysis import gex  # noqa: E402
+from analysis.scanner_reference_data import Providers  # noqa: E402
 
 
 def _chain(spot=100.0):
@@ -88,6 +90,38 @@ def test_board_rows_carry_wall_strength():
     assert src.count("wall_strength=EXCLUDED.wall_strength") == 2   # both upserts
     assert "regime, wall_strength)" in src                          # intraday insert
     assert "def _strength_blob" in src
+
+
+def test_option_chain_reads_each_page_and_preserves_the_fields():
+    expiry = (dt.date.today() + dt.timedelta(days=7)).isoformat()
+    contract = {"details": {"strike_price": 100, "contract_type": "put",
+                            "expiration_date": expiry},
+                "underlying_asset": {"price": 102}, "open_interest": 400,
+                "implied_volatility": 0.21, "greeks": {"gamma": 0.037}}
+    next_url = "https://api.massive.com/v3/snapshot/options/SPY?cursor=next"
+    with patch.object(Providers, "get", side_effect=[
+        {"results": [], "next_url": next_url}, {"results": [contract]},
+    ]) as get:
+        spot, rows = gex._fetch_gex_chain("SPY")
+    assert get.call_args_list[0].args[0].startswith(
+        "https://api.massive.com/v3/snapshot/options/SPY?expiration_date.gte="
+    )
+    assert get.call_args_list[1].args == (next_url,)
+    assert spot == 102
+    assert len(rows) == 1
+    assert rows[0] == {"exp_days": rows[0]["exp_days"], "exp": expiry,
+                       "strike": 100, "is_call": False, "oi": 400,
+                       "iv": 0.21, "gamma": 0.037}
+
+
+def test_option_chain_provider_failure_is_not_an_empty_chain():
+    with patch.object(Providers, "get", side_effect=RuntimeError("provider unreachable")):
+        try:
+            gex._fetch_gex_chain("SPY")
+        except RuntimeError as error:
+            assert str(error) == "provider unreachable"
+        else:
+            raise AssertionError("Provider failure was returned as an empty chain")
 
 
 if __name__ == "__main__":
