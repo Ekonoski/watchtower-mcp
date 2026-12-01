@@ -88,7 +88,6 @@ body.scanner-window h1{font-size:22px}
 .recent-scroll th:first-child{width:74px}
 .recent-scroll th:nth-child(2){width:134px}
 #recent-body tr{height:70px}
-#recent-body tr:not([data-ticker]){visibility:hidden}
 #recent-body td:last-child{white-space:normal;font-family:inherit}
 .recent-headline{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:12px;line-height:16px}
 #recent-body small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

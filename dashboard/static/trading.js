@@ -296,20 +296,13 @@ if(typeof document!=='undefined') (()=>{
     const pending=new Map((hits||[]).filter(hit=>visibleInstrument(hit) && direction!=='down' && hit.ticker.includes(query) &&
       now-hit.market_at<300).map(hit=>[hit.ticker,hit]));
     const count=pending.size;
-    // Keep occupied DOM rows and their buttons in place. Reuse vacant slots
-    // before appending and only remove empty rows at the bottom.
-    const vacant=[];
-    for(const tr of body.rows){
+    // Keep surviving buttons and their order. New arrivals go below them.
+    for(const tr of Array.from(body.rows)){
       const hit=pending.get(tr.dataset.ticker);
       if(hit){updateRecentRow(tr,hit,now);pending.delete(hit.ticker);}
-      else{
-        if(tr.dataset.ticker){tr.replaceChildren();delete tr.dataset.ticker;}
-        vacant.push(tr);
-      }
+      else tr.remove();
     }
-    let nextSlot=0;
-    for(const hit of pending.values())updateRecentRow(vacant[nextSlot++]||body.insertRow(),hit,now);
-    while(body.rows.length && !body.lastElementChild.dataset.ticker)body.deleteRow(-1);
+    for(const hit of pending.values())updateRecentRow(body.insertRow(),hit,now);
     $('recent-empty').hidden=count>0;
     if(!count)$('recent-empty').textContent=Array.isArray(hits)?
       'No matching movers in the last five minutes.':'Recent mover history unavailable.';
