@@ -107,26 +107,39 @@ if(typeof document!=='undefined') (()=>{
   }
   $('preview-bell').onclick=async()=>{if(await prepareAudio())ring();else $('preview-bell').textContent='Audio unavailable · retry';};
   $('run-tone').onchange=()=>{try{localStorage.setItem('wt.run-tone',$('run-tone').value);}catch{}if(bellEnabled)ring();};
-  $('run-bell').onclick=async()=>{
-    if(!bellEnabled){
-      if(!await prepareAudio()){$('run-bell').textContent='Audio unavailable · retry';return;}
-    }
-    bellEnabled=!bellEnabled;previousMovers=null;
+  let releaseBell=null;
+  function setBell(enabled){
+    bellEnabled=enabled;previousMovers=null;
     $('run-bell').setAttribute('aria-pressed',String(bellEnabled));
     $('run-bell').textContent=bellEnabled?'Mute run bell':'Enable run bell';
+    for(const link of document.querySelectorAll('.rail-link:not(.active), .header-tools a[href="/dashboard"]')){
+      if(enabled)link.target='_blank';else link.removeAttribute('target');
+    }
+    if(feed!=='fresh' && $('dock-position').value==='off')connect();
     if(bellEnabled)ring();
+  }
+  $('run-bell').onclick=async()=>{
+    if(bellEnabled){releaseBell?.();releaseBell=null;setBell(false);return;}
+    if(!await prepareAudio()){$('run-bell').textContent='Audio unavailable · retry';return;}
+    if(!navigator.locks){setBell(true);return;}
+    await navigator.locks.request('watchtower-moving-now-audio',{ifAvailable:true},async lock=>{
+      if(!lock){$('run-bell').textContent='Bell active in another window · retry';return;}
+      await new Promise(resolve=>{releaseBell=resolve;setBell(true);});
+    });
   };
+  function visibleInstrument(row){
+    return !$('hide-etfs').checked || (row.security_type!=='ETF' && row.reference_context?.security_type!=='ETF');
+  }
   function observeBell(){
     const current=frame.scanner?.[$('price-band').value]?.fresh?.rows;
-    if(!bellEnabled || feed!=='fresh' || !current || frame.preview || frame.state!=='receiving' ||
-        Math.abs(Date.now()/1000-frame.sent_at)>3){previousMovers=null;return;}
-    const query=$('symbol-search').value.trim().toUpperCase(),direction=$('move-filter').value;
+    if(!bellEnabled || !current || frame.preview || frame.state!=='receiving' ||
+        !Number.isFinite(frame.sent_at) || Math.abs(Date.now()/1000-frame.sent_at)>3){previousMovers=null;return;}
     let advanced=false;
     const next=new Map();
     for(const row of current){
+      if(!visibleInstrument(row))continue;
       next.set(row.ticker,row);
-      if(previousMovers && direction!=='down' && row.ticker.includes(query) &&
-         qualifyingUptick(previousMovers.get(row.ticker),row))advanced=true;
+      if(previousMovers && qualifyingUptick(previousMovers.get(row.ticker),row))advanced=true;
     }
     previousMovers=next;
     if(advanced && performance.now()-lastBell>=1000){ring();lastBell=performance.now();}
@@ -221,6 +234,8 @@ if(typeof document!=='undefined') (()=>{
     const started=performance.now();
     if(stream)stream.close();
     const params=new URLSearchParams({band:$('price-band').value,view:feed});
+    if(feed!=='fresh' && (bellEnabled || $('dock-position').value!=='off'))params.set('movers','1');
+    if($('hide-etfs').checked)params.set('hide_etfs','1');
     if(selection && !discover.popped)params.set('symbol',selection);
     stream=new EventSource('/api/trading/stream?'+params);
     const currentStream=stream;
@@ -247,7 +262,7 @@ if(typeof document!=='undefined') (()=>{
         $('chart-status').textContent='Chart update unavailable';
         console.error('Linked chart update failed',err);
       }
-      if(!selection && !discover.popped){const first=frame.scanner?.[$('price-band').value]?.[feed]?.rows?.[0];if(first)select(first.ticker);}
+      if(!selection && !discover.popped){const first=frame.scanner?.[$('price-band').value]?.[feed]?.rows?.find(visibleInstrument);if(first)select(first.ticker);}
       if(!document.hidden)requestAnimationFrame(()=>{
         if(document.hidden)return;
         const sample=frameTiming(measuredFrame,receivedWall,receivedMono,performance.now());
@@ -298,23 +313,16 @@ if(typeof document!=='undefined') (()=>{
     section.parentElement.classList.toggle('with-recent',!section.hidden);
     if(section.hidden)return;
     const hits=group?.recent_movers,now=effectiveNow();
-    const pending=new Map((hits||[]).filter(hit=>direction!=='down' && hit.ticker.includes(query) &&
+    const pending=new Map((hits||[]).filter(hit=>visibleInstrument(hit) && direction!=='down' && hit.ticker.includes(query) &&
       now-hit.market_at<300).map(hit=>[hit.ticker,hit]));
     const count=pending.size;
-    // Keep occupied DOM rows and their buttons in place. Reuse vacant slots
-    // before appending and only remove empty rows at the bottom.
-    const vacant=[];
-    for(const tr of body.rows){
+    // Keep surviving buttons and their order. New arrivals go below them.
+    for(const tr of Array.from(body.rows)){
       const hit=pending.get(tr.dataset.ticker);
       if(hit){updateRecentRow(tr,hit,now);pending.delete(hit.ticker);}
-      else{
-        if(tr.dataset.ticker){tr.replaceChildren();delete tr.dataset.ticker;}
-        vacant.push(tr);
-      }
+      else tr.remove();
     }
-    let nextSlot=0;
-    for(const hit of pending.values())updateRecentRow(vacant[nextSlot++]||body.insertRow(),hit,now);
-    while(body.rows.length && !body.lastElementChild.dataset.ticker)body.deleteRow(-1);
+    for(const hit of pending.values())updateRecentRow(body.insertRow(),hit,now);
     $('recent-empty').hidden=count>0;
     if(!count)$('recent-empty').textContent=Array.isArray(hits)?
       'No matching movers in the last five minutes.':'Recent mover history unavailable.';
@@ -346,7 +354,48 @@ if(typeof document!=='undefined') (()=>{
     news.replaceChildren(headline,source);
     Object.assign(news,{headline:label,hrefValue:href,stamp});
   }
+  const primaryList=$('movers').closest('.table-scroll'),dock=$('mover-dock'),dockPosition=$('dock-position');
+  const dragType='application/x-watchtower-moving-now';
+  dock.querySelector('[draggable]').ondragstart=e=>e.dataTransfer.setData(dragType,'move');
+  primaryList.ondragover=e=>{if(e.dataTransfer.types.includes(dragType))e.preventDefault();};
+  primaryList.ondrop=e=>{
+    if(!e.dataTransfer.types.includes(dragType))return;
+    e.preventDefault();
+    const rect=primaryList.getBoundingClientRect();
+    dockPosition.value=e.clientY<rect.top+rect.height/2?'above':'below';
+    dockPosition.onchange();
+  };
+  function renderDock(){
+    dock.hidden=dockPosition.value==='off'||feed==='fresh';
+    primaryList.classList.toggle('stacked-list',!dock.hidden);
+    if(dock.hidden)return;
+    if(dockPosition.value==='above'){
+      if(primaryList.previousElementSibling!==dock)primaryList.before(dock);
+    }else if(primaryList.nextElementSibling!==dock)primaryList.after(dock);
+    const view=frame?.scanner?.[$('price-band').value]?.fresh;
+    const rows=(view?.rows||[]).filter(visibleInstrument);
+    const stale=connectionLost||(!frame?.preview && (frame?.state!=='receiving'||Date.now()/1000-frame?.sent_at>3));
+    $('dock-status').textContent=!view?'Waiting for feed':stale?'Feed interrupted':frame.preview?'Replay':
+      rows.length?rows.length+' moving'+(view.omitted?' · '+view.omitted+' omitted':''):'No qualifying movers';
+    const body=$('dock-body');
+    const existing=new Map([...body.rows].map(tr=>[tr.dataset.symbol,tr]));
+    rows.forEach((r,i)=>{
+      let tr=existing.get(r.ticker);
+      if(!tr){
+        tr=document.createElement('tr');tr.dataset.symbol=r.ticker;
+        const btn=document.createElement('button');btn.className='quiet';btn.textContent=r.ticker;
+        tr.insertCell().append(btn);tr.insertCell();tr.insertCell();tr.insertCell();
+      }
+      existing.delete(r.ticker);
+      [price(r.price),pct(r.move_1m),et(r.market_at)].forEach((value,j)=>{
+        if(tr.cells[j+1].textContent!==value)tr.cells[j+1].textContent=value;
+      });
+      if(body.rows[i]!==tr)body.insertBefore(tr,body.rows[i]||null);
+    });
+    for(const tr of existing.values())tr.remove();
+  }
   function renderRows(){
+    renderDock();
     if(!frame)return;
     const query=$('symbol-search').value.trim().toUpperCase(),direction=$('move-filter').value;
     const band=$('price-band').value, group=frame.scanner?.[band], view=group?.[feed];
@@ -356,7 +405,8 @@ if(typeof document!=='undefined') (()=>{
     let rows=feed==='alerts'?[...(frame.alerts||[])]:[...(view?.rows||[])];
     const dayRank=feed==='leaders'||feed==='companies';
     const field=dayRank?'chg_pct':feed==='alerts'?'move_pct':'move_1m';
-    rows=rows.filter(r=>r.price>=low&&r.price<=high&&(!query||r.ticker.includes(query))&&
+    const hideEtfs=$('hide-etfs').checked;
+    rows=rows.filter(r=>visibleInstrument(r)&&r.price>=low&&r.price<=high&&(!query||r.ticker.includes(query))&&
       (direction==='all'||(direction==='up'?r[field]>0:r[field]<0)));
     const now=effectiveNow();
     const hasLivePrice=r=>dayRank&&n(r.tape_at)&&n(r.tape_price);
@@ -374,7 +424,7 @@ if(typeof document!=='undefined') (()=>{
     // Do not mislabel server events or off-screen lists as visible discoveries.
     const observedRows=rows.map(r=>({...r})),observedFrame=frame,observedFeed=feed;
     if(!document.hidden&&!frame.preview)requestAnimationFrame(()=>{
-      if(document.hidden||feed!==observedFeed||$('price-band').value!==band||connectionLost)return;
+      if(document.hidden||feed!==observedFeed||$('price-band').value!==band||$('hide-etfs').checked!==hideEtfs||connectionLost)return;
       if(observedFrame.state!=='receiving')return;
       const when=new Date().toISOString();
       for(const r of observedRows){
@@ -383,7 +433,7 @@ if(typeof document!=='undefined') (()=>{
           (r.direction==='up'&&r.label==='5% / 5m'?'Squeeze Alert - Up 5% in 5min':
            r.direction==='up'&&r.label==='10% / 10m'?'Squeeze Alert - Up 10% in 10min':'Watchtower '+r.label+' '+r.direction):
           observedFeed==='leaders'?'Top Gainers':observedFeed==='companies'?'Common shares and ADR leaders':observedFeed==='volume'?'Top Volume 5 Minutes':'Watchtower experimental '+observedFeed;
-        const key=[observedFrame.session_date,family,r.ticker,band,query,direction].join('|');
+        const key=[observedFrame.session_date,family,r.ticker,band,query,direction,hideEtfs].join('|');
         if(discoveryKeys.has(key))continue;
         // Bound both arrays and key storage; disclose observations refused at cap.
         if(discoveries.length>=10000){discoveryOmitted++;continue;}
@@ -392,7 +442,7 @@ if(typeof document!=='undefined') (()=>{
           observed_at:when,clock_id:discoveryClock,live:true,evidence:'browser_render_callback',
           source_ref:'Watchtower frame '+observedFrame.version,price:r.price,market_at:r.market_at,
           reference_context:r.reference_context||{float_reference:r.float_reference,rvol_5m:r.rvol_5m,reference_errors:r.reference_errors,inputs_observed_at:r.inputs_observed_at},
-          filters:{band,query,direction},rule_equivalence:'unverified',view:observedFeed});
+          filters:{band,query,direction,hideEtfs},rule_equivalence:'unverified',view:observedFeed});
       }
     });
     $('move-empty').hidden=rows.length>0;
@@ -539,10 +589,68 @@ if(typeof document!=='undefined') (()=>{
     if(!frame?.preview)connect();
     renderRows();
   }
-  $('recent-body').onclick=$('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
+  $('dock-body').onclick=$('recent-body').onclick=$('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
+  dockPosition.onchange=()=>{
+    discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);
+    const needsMovers=feed!=='fresh' && (bellEnabled || dockPosition.value!=='off');
+    if(stream && !frame?.preview && new URL(stream.url,location.href).searchParams.has('movers')!==needsMovers)connect();
+    renderRows();
+  };
+  let dayKey='',dayCursors=[0],dayNext=null,dayRun='',dayBusy=false;
+  function logKey(){return [$('price-band').value,$('hide-etfs').checked,$('day-mode').value].join('/');}
+  async function refreshDayLog(){
+    if(dayBusy||document.hidden||!$('day-movers').open)return;
+    if(frame?.preview){$('day-status').textContent='Mover log unavailable in replay';$('day-body').replaceChildren();return;}
+    const scope=logKey();
+    if(scope!==dayKey){dayKey=scope;dayCursors=[0];dayNext=null;$('day-body').replaceChildren();}
+    const cursor=dayCursors.at(-1);
+    const params=new URLSearchParams({band:$('price-band').value,mode:$('day-mode').value,before:cursor});
+    if($('hide-etfs').checked)params.set('hide_etfs','1');
+    dayBusy=true;
+    try{
+      const resp=await fetch('/api/trading/mover-log?'+params);
+      if(!resp.ok)throw Error(resp.status);
+      const data=await resp.json();
+      if(scope!==logKey()||cursor!==dayCursors.at(-1)||frame?.preview)return;
+      const run=data.session+'/'+data.run;
+      if(dayRun && run!==dayRun){dayCursors=[0];dayNext=null;$('day-body').replaceChildren();if(cursor){dayRun=run;return;}}
+      dayRun=run;dayNext=data.next;
+      const now=Date.now()/1000,body=$('day-body'),names=$('day-mode').value==='names';
+      const existing=new Map([...body.rows].map(row=>[row.dataset.id,row]));
+      for(const [i,hit] of data.rows.entries()){
+        const id=String(names?hit.first_sequence:hit.sequence);
+        let tr=existing.get(id);existing.delete(id);
+        if(!tr){
+          tr=document.createElement('tr');tr.dataset.id=id;
+          const btn=document.createElement('button');btn.type='button';btn.dataset.symbol=hit.ticker;btn.textContent=hit.ticker;
+          tr.insertCell().append(btn);for(let j=0;j<6;j++)tr.insertCell();
+        }
+        const q=data.quotes[hit.ticker]||{};
+        const volume=n(q.volume)?q.volume:hit.volume,volumeAt=n(q.volume)?q.volume_market_at:hit.volume_market_at;
+        const cells=[number(volume),price(q.price),n(q.market_at)?Math.max(0,now-q.market_at).toFixed(0)+'s':'—',
+          et(hit.first_at),et(hit.observed_at),price(hit.price)];
+        cells.forEach((s,j)=>{if(tr.cells[j+1].textContent!==s)tr.cells[j+1].textContent=s;});
+        tr.cells[1].title=n(volumeAt)?'Day volume as of '+et(volumeAt)+' ET':'Day volume unavailable';
+        tr.cells[2].title=q.price_kind||'Latest observed price unavailable';
+        tr.cells[5].title='Qualifying move '+pct(hit.move_1m)+' over one minute';
+        if(body.rows[i]!==tr)body.insertBefore(tr,body.rows[i]||null);
+      }
+      for(const tr of existing.values())tr.remove();
+      const state=data.stream_state;
+      $('day-status').textContent=data.session+' · '+state+' · '+(data.rows.length?
+        (names?'First-seen order':'Latest updates first'):'No recorded movers on this page')+' · Since worker start';
+    }catch{$('day-status').textContent='Mover log unavailable · displayed values are from the last refresh';}
+    finally{dayBusy=false;$('day-next').disabled=dayNext==null;$('day-back').disabled=dayCursors.length===1;}
+  }
+  $('day-body').onclick=$('mover-body').onclick;
+  $('day-next').onclick=()=>{if(dayNext!=null&&!dayBusy){dayCursors.push(dayNext);dayNext=null;refreshDayLog();}};
+  $('day-back').onclick=()=>{if(dayCursors.length>1&&!dayBusy){dayCursors.pop();refreshDayLog();}};
+  $('day-mode').onchange=$('day-movers').ontoggle=refreshDayLog;
+  setInterval(refreshDayLog,2000);
   $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};
   $('move-filter').onchange=()=>{discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);renderRows();};
   $('price-band').onchange=changeView;
+  $('hide-etfs').onchange=changeView;
   document.querySelectorAll('[data-feed]').forEach(b=>b.onclick=()=>{feed=b.dataset.feed;document.querySelectorAll('[data-feed]').forEach(x=>x.classList.toggle('on',x===b));changeView();});
   $('density').onclick=()=>{const compact=document.body.classList.toggle('compact');$('density').setAttribute('aria-pressed',String(compact));$('density').textContent=compact?'Comfortable view':'Compact view';};
   document.addEventListener('visibilitychange',()=>{tabVisible=!document.hidden;previousVisibleFrame=null;});
