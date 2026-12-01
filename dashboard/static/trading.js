@@ -138,11 +138,31 @@ if(typeof document!=='undefined') (()=>{
   if(tabs.some(b=>b.dataset.feed===discover.initialView)){
     feed=discover.initialView;tabs.forEach(b=>b.classList.toggle('on',b.dataset.feed===feed));
   }
+  let countryRequest;
+  const countryNames = new Intl.DisplayNames(['en'], {type:'region', fallback:'none'});
+  async function showCountry(symbol){
+    countryRequest?.abort();
+    countryRequest = new AbortController();
+    const badge = $('focus-country');
+    badge.hidden = false;
+    badge.textContent = 'Country loading…';
+    try {
+      const response = await fetch('/api/trading/profile-country?symbol='+encodeURIComponent(symbol), {signal:countryRequest.signal});
+      if (!response.ok) throw Error('Profile unavailable');
+      const data = await response.json();
+      if (selection !== symbol || data.ticker !== symbol) return;
+      const name = data.country && countryNames.of(data.country);
+      badge.textContent = name ? 'Country · '+name+' ('+data.country+')' : 'Country unavailable';
+    } catch (error) {
+      if (error.name !== 'AbortError' && selection === symbol) badge.textContent = 'Country unavailable';
+    }
+  }
   function select(symbol){
     if(!/^[A-Z0-9.\-]{1,16}$/.test(symbol))return;
     if(discover.popped){selection=symbol;discover.send(symbol);renderRows();return;}
     if(symbol===selection)return;
     selection=symbol;key='wt.paper-plan.v1:'+user+':'+symbol;loadPlan();
+    showCountry(symbol);
     $('focus-symbol').textContent=symbol;$('chart-link').href='https://www.tradingview.com/chart/?symbol='+encodeURIComponent(symbol);
     $('focus-price').textContent='—';$('focus-volume').textContent='—';$('focus-five').textContent='—';$('focus-stamp').textContent='—';$('volume-stamp').textContent='Timestamp unavailable';$('focus-change').textContent='Day change unavailable';$('focus-source').textContent='Waiting for selected data';
     $('high-volume-context').textContent='Known high and five-minute volume unavailable';
