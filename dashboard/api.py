@@ -1981,6 +1981,12 @@ def register_routes(mcp) -> None:
                     group = payload["scanner"][band]
                     payload["scanner"] = {band: {k: v for k, v in group.items()
                                                   if k in (view, "warming", "missing_day_reference")}}
+                    if view != "fresh" and request.query_params.get("movers") == "1":
+                        fresh = group["fresh"]
+                        fields = ("ticker", "price", "market_at", "move_1m", "security_type")
+                        payload["scanner"][band]["fresh"] = {
+                            **fresh, "rows": [{key: row.get(key) for key in fields}
+                                              for row in fresh["rows"]]}
                     if view == "fresh":
                         payload["scanner"][band]["recent_movers"] = [
                             {**hit,"security_type":live_tape.book.security_type(hit["ticker"])}

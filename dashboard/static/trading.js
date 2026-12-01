@@ -107,30 +107,39 @@ if(typeof document!=='undefined') (()=>{
   }
   $('preview-bell').onclick=async()=>{if(await prepareAudio())ring();else $('preview-bell').textContent='Audio unavailable · retry';};
   $('run-tone').onchange=()=>{try{localStorage.setItem('wt.run-tone',$('run-tone').value);}catch{}if(bellEnabled)ring();};
-  $('run-bell').onclick=async()=>{
-    if(!bellEnabled){
-      if(!await prepareAudio()){$('run-bell').textContent='Audio unavailable · retry';return;}
-    }
-    bellEnabled=!bellEnabled;previousMovers=null;
+  let releaseBell=null;
+  function setBell(enabled){
+    bellEnabled=enabled;previousMovers=null;
     $('run-bell').setAttribute('aria-pressed',String(bellEnabled));
     $('run-bell').textContent=bellEnabled?'Mute run bell':'Enable run bell';
+    for(const link of document.querySelectorAll('.rail-link:not(.active), .header-tools a[href="/dashboard"]')){
+      if(enabled)link.target='_blank';else link.removeAttribute('target');
+    }
+    if(feed!=='fresh' && $('dock-position').value==='off')connect();
     if(bellEnabled)ring();
+  }
+  $('run-bell').onclick=async()=>{
+    if(bellEnabled){releaseBell?.();releaseBell=null;setBell(false);return;}
+    if(!await prepareAudio()){$('run-bell').textContent='Audio unavailable · retry';return;}
+    if(!navigator.locks){setBell(true);return;}
+    await navigator.locks.request('watchtower-moving-now-audio',{ifAvailable:true},async lock=>{
+      if(!lock){$('run-bell').textContent='Bell active in another window · retry';return;}
+      await new Promise(resolve=>{releaseBell=resolve;setBell(true);});
+    });
   };
   function visibleInstrument(row){
     return !$('hide-etfs').checked || (row.security_type!=='ETF' && row.reference_context?.security_type!=='ETF');
   }
   function observeBell(){
     const current=frame.scanner?.[$('price-band').value]?.fresh?.rows;
-    if(!bellEnabled || feed!=='fresh' || !current || frame.preview || frame.state!=='receiving' ||
-        Math.abs(Date.now()/1000-frame.sent_at)>3){previousMovers=null;return;}
-    const query=$('symbol-search').value.trim().toUpperCase(),direction=$('move-filter').value;
+    if(!bellEnabled || !current || frame.preview || frame.state!=='receiving' ||
+        !Number.isFinite(frame.sent_at) || Math.abs(Date.now()/1000-frame.sent_at)>3){previousMovers=null;return;}
     let advanced=false;
     const next=new Map();
     for(const row of current){
       if(!visibleInstrument(row))continue;
       next.set(row.ticker,row);
-      if(previousMovers && direction!=='down' && row.ticker.includes(query) &&
-         qualifyingUptick(previousMovers.get(row.ticker),row))advanced=true;
+      if(previousMovers && qualifyingUptick(previousMovers.get(row.ticker),row))advanced=true;
     }
     previousMovers=next;
     if(advanced && performance.now()-lastBell>=1000){ring();lastBell=performance.now();}
@@ -205,6 +214,7 @@ if(typeof document!=='undefined') (()=>{
     const started=performance.now();
     if(stream)stream.close();
     const params=new URLSearchParams({band:$('price-band').value,view:feed});
+    if(feed!=='fresh' && (bellEnabled || $('dock-position').value!=='off'))params.set('movers','1');
     if($('hide-etfs').checked)params.set('hide_etfs','1');
     if(selection && !discover.popped)params.set('symbol',selection);
     stream=new EventSource('/api/trading/stream?'+params);
@@ -331,7 +341,48 @@ if(typeof document!=='undefined') (()=>{
     news.replaceChildren(headline,source);
     Object.assign(news,{headline:label,hrefValue:href,stamp});
   }
+  const primaryList=$('movers').closest('.table-scroll'),dock=$('mover-dock'),dockPosition=$('dock-position');
+  const dragType='application/x-watchtower-moving-now';
+  dock.querySelector('[draggable]').ondragstart=e=>e.dataTransfer.setData(dragType,'move');
+  primaryList.ondragover=e=>{if(e.dataTransfer.types.includes(dragType))e.preventDefault();};
+  primaryList.ondrop=e=>{
+    if(!e.dataTransfer.types.includes(dragType))return;
+    e.preventDefault();
+    const rect=primaryList.getBoundingClientRect();
+    dockPosition.value=e.clientY<rect.top+rect.height/2?'above':'below';
+    dockPosition.onchange();
+  };
+  function renderDock(){
+    dock.hidden=dockPosition.value==='off'||feed==='fresh';
+    primaryList.classList.toggle('stacked-list',!dock.hidden);
+    if(dock.hidden)return;
+    if(dockPosition.value==='above'){
+      if(primaryList.previousElementSibling!==dock)primaryList.before(dock);
+    }else if(primaryList.nextElementSibling!==dock)primaryList.after(dock);
+    const view=frame?.scanner?.[$('price-band').value]?.fresh;
+    const rows=(view?.rows||[]).filter(visibleInstrument);
+    const stale=connectionLost||(!frame?.preview && (frame?.state!=='receiving'||Date.now()/1000-frame?.sent_at>3));
+    $('dock-status').textContent=!view?'Waiting for feed':stale?'Feed interrupted':frame.preview?'Replay':
+      rows.length?rows.length+' moving'+(view.omitted?' · '+view.omitted+' omitted':''):'No qualifying movers';
+    const body=$('dock-body');
+    const existing=new Map([...body.rows].map(tr=>[tr.dataset.symbol,tr]));
+    rows.forEach((r,i)=>{
+      let tr=existing.get(r.ticker);
+      if(!tr){
+        tr=document.createElement('tr');tr.dataset.symbol=r.ticker;
+        const btn=document.createElement('button');btn.className='quiet';btn.textContent=r.ticker;
+        tr.insertCell().append(btn);tr.insertCell();tr.insertCell();tr.insertCell();
+      }
+      existing.delete(r.ticker);
+      [price(r.price),pct(r.move_1m),et(r.market_at)].forEach((value,j)=>{
+        if(tr.cells[j+1].textContent!==value)tr.cells[j+1].textContent=value;
+      });
+      if(body.rows[i]!==tr)body.insertBefore(tr,body.rows[i]||null);
+    });
+    for(const tr of existing.values())tr.remove();
+  }
   function renderRows(){
+    renderDock();
     if(!frame)return;
     const query=$('symbol-search').value.trim().toUpperCase(),direction=$('move-filter').value;
     const band=$('price-band').value, group=frame.scanner?.[band], view=group?.[feed];
@@ -525,7 +576,13 @@ if(typeof document!=='undefined') (()=>{
     if(!frame?.preview)connect();
     renderRows();
   }
-  $('recent-body').onclick=$('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
+  $('dock-body').onclick=$('recent-body').onclick=$('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
+  dockPosition.onchange=()=>{
+    discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);
+    const needsMovers=feed!=='fresh' && (bellEnabled || dockPosition.value!=='off');
+    if(stream && !frame?.preview && new URL(stream.url,location.href).searchParams.has('movers')!==needsMovers)connect();
+    renderRows();
+  };
   $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};
   $('move-filter').onchange=()=>{discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);renderRows();};
   $('price-band').onchange=changeView;

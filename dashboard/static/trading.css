@@ -68,6 +68,13 @@ body.scanner-window h1{font-size:22px}
 #recent-movers{border-top:1px solid var(--line)}
 .recent-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:12px 14px 6px}
 .recent-heading h3{margin:0;font-size:15px}
+.movers-panel .table-scroll.stacked-list{min-height:120px;height:28vh;max-height:340px}
+#mover-dock{border-block:1px solid var(--line)}
+#mover-dock .recent-heading{cursor:grab;background:var(--panel2)}
+#mover-dock .recent-heading:active{cursor:grabbing}
+#dock-heading::before{content:"⠿";color:var(--muted);margin-right:7px}
+.dock-scroll{max-height:24vh;overflow:auto;scrollbar-gutter:stable}
+.dock-scroll td,.dock-scroll th{padding:5px 8px}
 .recent-heading small,#recent-empty{color:var(--muted);font-size:11px}
 #recent-empty{margin:12px 14px}
 .recent-scroll{max-height:42vh;overflow:auto;scrollbar-gutter:stable;overflow-anchor:none}

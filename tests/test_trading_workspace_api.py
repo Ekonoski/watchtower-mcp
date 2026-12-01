@@ -62,6 +62,23 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
         response=await self.registry.routes['/dashboard/trading-assets/{asset}'](request)
         self.assertEqual(response.status_code,404)
 
+    async def test_leaders_can_observe_moving_now_in_the_same_stream(self):
+        row = dict(ticker="APUS", market_at=35, price=5, move_1m=7, security_type="CS")
+        group = {"leaders": {"rows": []}, "fresh": {"rows": [{**row, "unrelated": 3}],
+                 "total": 2, "omitted": 1}}
+        request = self.request(query=b"band=preferred&view=leaders&movers=1&hide_etfs=1")
+        with patch.object(api, "_is_authed", return_value=True), \
+             patch.object(request, "is_disconnected", new_callable=AsyncMock, return_value=False), \
+             patch("analysis.live_tape.live_tape.ensure_started", new_callable=AsyncMock), \
+             patch("analysis.live_tape.live_tape.snapshot", return_value={"scanner": {"preferred": group}}) as snap:
+            response = await self.route(request)
+            frame = json.loads((await anext(response.body_iterator)).split("data: ")[1])
+            snap.assert_called_once_with(None, ex_etf_band="preferred")
+            result = frame["scanner"]["preferred"]
+            self.assertEqual(result["fresh"], {"rows": [row], "omitted": 1, "total": 2})
+            self.assertEqual(result["leaders"], group["leaders"])
+            await response.body_iterator.aclose()
+
     async def test_scoped_stream_keeps_selected_view_and_health(self):
         with patch.dict(os.environ,{'DASHBOARD_PASSWORD':'test-only-signing-secret','WATCHTOWER_LIVE_TAPE':''}):
             for band, view in [('broader','companies'), ('one_to_twenty','leaders'), ('one_to_twenty','fresh')]:

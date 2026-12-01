@@ -93,6 +93,7 @@ const Discover = (() => {
     $('hide-etfs').checked=popped&&params.has('hide_etfs')?params.get('hide_etfs')==='1':prefs.hideEtfs===true;
     const header=$('movers').tHead.rows[0];
     let sort=prefs.sort||null;
+    $('dock-position').value=['above','below'].includes(prefs.dock)?prefs.dock:'off';
     let moveTitle='1 MIN';
     function syncSort(){
       for(const th of header.cells){
@@ -156,6 +157,7 @@ const Discover = (() => {
         view:doc.querySelector('[data-feed].on').dataset.feed,
         band:doc.getElementById('price-band').value,
         hideEtfs:doc.getElementById('hide-etfs').checked,
+        dock:doc.getElementById('dock-position').value,
         direction:doc.getElementById('move-filter').value,
         layout:doc.getElementById('desk-layout').value,
         sort:sortKey?{key:sortKey,direction:sortDir}:null,
@@ -170,6 +172,7 @@ const Discover = (() => {
       layout.value=settings.layout;layout.onchange();
       $('price-band').value=settings.band;$('move-filter').value=settings.direction;
       $('hide-etfs').checked=settings.hideEtfs===true;
+      $('dock-position').value=['above','below'].includes(settings.dock)?settings.dock:'off';
       tab.click();
     }
     function refreshPresetButton(){
@@ -250,7 +253,7 @@ const Discover = (() => {
     }
     function rememberFilters(view,band,direction){
       const hideEtfs=$('hide-etfs').checked;
-      Object.assign(prefs,{view,band,direction,hideEtfs});save();
+      Object.assign(prefs,{view,band,direction,hideEtfs,dock:$('dock-position').value});save();
       if(popped){
         const url=new URL(location.href);
         url.searchParams.set('view',view);url.searchParams.set('band',band);
