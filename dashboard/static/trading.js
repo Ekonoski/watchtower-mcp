@@ -583,6 +583,57 @@ if(typeof document!=='undefined') (()=>{
     if(stream && !frame?.preview && new URL(stream.url,location.href).searchParams.has('movers')!==needsMovers)connect();
     renderRows();
   };
+  let dayKey='',dayCursors=[0],dayNext=null,dayRun='',dayBusy=false;
+  function logKey(){return [$('price-band').value,$('hide-etfs').checked,$('day-mode').value].join('/');}
+  async function refreshDayLog(){
+    if(dayBusy||document.hidden||!$('day-movers').open)return;
+    if(frame?.preview){$('day-status').textContent='Mover log unavailable in replay';$('day-body').replaceChildren();return;}
+    const scope=logKey();
+    if(scope!==dayKey){dayKey=scope;dayCursors=[0];dayNext=null;$('day-body').replaceChildren();}
+    const cursor=dayCursors.at(-1);
+    const params=new URLSearchParams({band:$('price-band').value,mode:$('day-mode').value,before:cursor});
+    if($('hide-etfs').checked)params.set('hide_etfs','1');
+    dayBusy=true;
+    try{
+      const resp=await fetch('/api/trading/mover-log?'+params);
+      if(!resp.ok)throw Error(resp.status);
+      const data=await resp.json();
+      if(scope!==logKey()||cursor!==dayCursors.at(-1)||frame?.preview)return;
+      const run=data.session+'/'+data.run;
+      if(dayRun && run!==dayRun){dayCursors=[0];dayNext=null;$('day-body').replaceChildren();if(cursor){dayRun=run;return;}}
+      dayRun=run;dayNext=data.next;
+      const now=Date.now()/1000,body=$('day-body'),names=$('day-mode').value==='names';
+      const existing=new Map([...body.rows].map(row=>[row.dataset.id,row]));
+      for(const [i,hit] of data.rows.entries()){
+        const id=String(names?hit.first_sequence:hit.sequence);
+        let tr=existing.get(id);existing.delete(id);
+        if(!tr){
+          tr=document.createElement('tr');tr.dataset.id=id;
+          const btn=document.createElement('button');btn.type='button';btn.dataset.symbol=hit.ticker;btn.textContent=hit.ticker;
+          tr.insertCell().append(btn);for(let j=0;j<6;j++)tr.insertCell();
+        }
+        const q=data.quotes[hit.ticker]||{};
+        const volume=n(q.volume)?q.volume:hit.volume,volumeAt=n(q.volume)?q.volume_market_at:hit.volume_market_at;
+        const cells=[number(volume),price(q.price),n(q.market_at)?Math.max(0,now-q.market_at).toFixed(0)+'s':'—',
+          et(hit.first_at),et(hit.observed_at),price(hit.price)];
+        cells.forEach((s,j)=>{if(tr.cells[j+1].textContent!==s)tr.cells[j+1].textContent=s;});
+        tr.cells[1].title=n(volumeAt)?'Day volume as of '+et(volumeAt)+' ET':'Day volume unavailable';
+        tr.cells[2].title=q.price_kind||'Latest observed price unavailable';
+        tr.cells[5].title='Qualifying move '+pct(hit.move_1m)+' over one minute';
+        if(body.rows[i]!==tr)body.insertBefore(tr,body.rows[i]||null);
+      }
+      for(const tr of existing.values())tr.remove();
+      const state=data.stream_state;
+      $('day-status').textContent=data.session+' · '+state+' · '+(data.rows.length?
+        (names?'First-seen order':'Latest updates first'):'No recorded movers on this page')+' · Since worker start';
+    }catch{$('day-status').textContent='Mover log unavailable · displayed values are from the last refresh';}
+    finally{dayBusy=false;$('day-next').disabled=dayNext==null;$('day-back').disabled=dayCursors.length===1;}
+  }
+  $('day-body').onclick=$('mover-body').onclick;
+  $('day-next').onclick=()=>{if(dayNext!=null&&!dayBusy){dayCursors.push(dayNext);dayNext=null;refreshDayLog();}};
+  $('day-back').onclick=()=>{if(dayCursors.length>1&&!dayBusy){dayCursors.pop();refreshDayLog();}};
+  $('day-mode').onchange=$('day-movers').ontoggle=refreshDayLog;
+  setInterval(refreshDayLog,2000);
   $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};
   $('move-filter').onchange=()=>{discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);renderRows();};
   $('price-band').onchange=changeView;

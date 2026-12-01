@@ -1920,6 +1920,42 @@ def register_routes(mcp) -> None:
         return JSONResponse({'stream_state':live_tape.state,
             'recording':live_tape.journal.status() if live_tape.journal else {'state':'not started'}})
 
+    @mcp.custom_route("/api/trading/mover-log", methods=["GET"])
+    async def trading_mover_log(request: Request):
+        if not _is_authed(request):return _unauthorized()
+        from datetime import datetime
+        from analysis.live_tape import live_tape, ET
+        from analysis.scanner_focus import PRICE_BANDS
+        band=request.query_params.get('band')
+        try:
+            before=int(request.query_params.get('before','0'))
+            if before<0 or band not in PRICE_BANDS:raise ValueError
+        except ValueError:
+            return JSONResponse({'error':'Invalid band or cursor'},status_code=400)
+        now=time.time()
+        session=datetime.fromtimestamp(now,ET).date().isoformat()
+        book=live_tape.book
+        ready=book.session==session
+        names=request.query_params.get('mode','names')=='names'
+        saved=() if not ready else (book.focus.session_names[band].values()
+                                    if names else book.focus.session_updates[band])
+        cursor_key='first_sequence' if names else 'sequence'
+        hide=request.query_params.get('hide_etfs')=='1'
+        hits=[r for r in saved if (not before or (r[cursor_key]>before if names else r[cursor_key]<before)) and
+              (not hide or (r.get('security_type')!='ETF' and book.security_type(r['ticker'])!='ETF'))]
+        page=hits[:40]
+        quotes={}
+        for hit in page:
+            ticker=hit['ticker']
+            if ticker in quotes or book.session!=session:continue
+            quote=book.rows.get(ticker) or {}
+            quotes[ticker]={'price':quote.get('price'),'market_at':quote.get('market_at'),
+                            'price_kind':quote.get('price_kind'),**book.day_volume(ticker,now)}
+        return JSONResponse({'session':session,'run':str(book.started_ns),
+            'rows':page,'quotes':quotes,'next':page[-1][cursor_key] if len(hits)>40 else None,
+            'stream_state':live_tape.state},
+            headers={'Cache-Control':'no-store'})
+
     @mcp.custom_route("/api/trading/history", methods=["GET"])
     async def trading_history(request: Request):
         if not _is_authed(request):return _unauthorized()

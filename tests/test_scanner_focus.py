@@ -8,6 +8,23 @@ def row(ticker='OLD', stamp=1000, price=5, change=15, move=4):
 
 
 class FocusTests(unittest.TestCase):
+    def test_day_rows_keep_a_subsecond_move_and_first_seen_order_until_next_session(self):
+        focus=ScannerFocus()
+        focus.observe(row('BRIEF',stamp=1000.1))
+        focus.observe(row('BRIEF',stamp=1000.2,move=-1))
+        focus.observe(row('SECOND',stamp=1000.3))
+        for stamp in range(1001,1601):
+            focus.observe(row('SECOND',stamp=stamp))
+        self.assertEqual(focus.recent_movers('preferred',1600)[0]['ticker'],'SECOND')
+        self.assertEqual(len(focus.session_updates['preferred']),500)
+        focus.reset()
+        self.assertEqual(list(focus.session_names['preferred']),['BRIEF','SECOND'])
+        self.assertEqual(focus.session_names['preferred']['BRIEF']['first_at'],1000.1)
+        self.assertEqual(focus.session_names['preferred']['SECOND']['market_at'],1600)
+        focus.reset(new_session=True)
+        self.assertFalse(focus.session_names['preferred'])
+        self.assertFalse(focus.session_updates['preferred'])
+
     def test_recent_movers_hold_only_qualifying_hits_in_each_band(self):
         focus=ScannerFocus()
         focus.observe(row('DAY', move=1))

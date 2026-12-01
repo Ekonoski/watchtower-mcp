@@ -307,16 +307,18 @@ class TapeBook:
         self.version+=1
         return True
 
-    def with_volume(self, r, now):
-        ticker=r['ticker']
+    def day_volume(self, ticker, now):
         vol=self.volume_state.get(ticker) or {}
         fallback=self.snapshot_volumes.get(ticker)
         if fallback and fallback['minute_start']>vol.get('market_at',0):
             vol=fallback
         if vol and _session_minute(int(vol['market_at']//60))!=_session_minute(int(now//60)):
             vol={}
-        return {**r,'volume':vol.get('value'),'volume_market_at':vol.get('market_at'),
-                'volume_source':vol.get('source','Massive live aggregate') if vol else None,
+        return {'volume':vol.get('value'),'volume_market_at':vol.get('market_at'),
+                'volume_source':vol.get('source','Massive live aggregate') if vol else None}
+
+    def with_volume(self, r, now):
+        return {**r,**self.day_volume(r['ticker'],now),
                 'volume_5m':self.aggregate_windows.reading(r['ticker'],now),
                 **self.reference_context(r['ticker'],now)}
 
