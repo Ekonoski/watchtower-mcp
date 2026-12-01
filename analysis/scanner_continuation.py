@@ -91,6 +91,7 @@ class Continuations:
         self.record=record;self.seeds={};self.status={'state':'loading'}
         self.target=None;self.previous={};self.scope=None;self.observed_today={}
         self.views={band:{'rows':[],'total':0,'omitted':0} for band in PRICE_BANDS}
+        self.ranked_rows=[]
         self.task=None;self.stopping=False
         self.last_sample=None
 
@@ -181,8 +182,14 @@ class Continuations:
             not bool(r['continuation']['momentum_returning']),not bool(r['continuation']['volume_returning']),
             -(r.get('move_1m') or 0),-datetime.fromisoformat(r['continuation']['runner_session']).toordinal(),
             -max(s['peak_gain_pct'] for s in r['continuation']['prior_runs']),r['ticker']))
-        for band,(low,high) in PRICE_BANDS.items():
-            selected=[r for r in rows if r.get('price') is not None and low<=r['price']<=high]
-            self.views[band]={'rows':selected[:100],'total':len(selected),'omitted':max(0,len(selected)-100),
-                'history_status':self.status}
+        self.ranked_rows=rows
+        for band in PRICE_BANDS:
+            self.views[band]=self.band_view(band)
         self.last_sample=now
+
+    def band_view(self, band, security_type=None):
+        low,high=PRICE_BANDS[band]
+        selected=[r for r in self.ranked_rows if r.get('price') is not None and low<=r['price']<=high
+                  and (security_type is None or security_type(r['ticker']) != 'ETF')]
+        return {'rows':selected[:100], 'total':len(selected), 'omitted':max(0,len(selected)-100),
+                'history_status':self.status}

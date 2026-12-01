@@ -116,6 +116,9 @@ if(typeof document!=='undefined') (()=>{
     $('run-bell').textContent=bellEnabled?'Mute run bell':'Enable run bell';
     if(bellEnabled)ring();
   };
+  function visibleInstrument(row){
+    return !$('hide-etfs').checked || (row.security_type!=='ETF' && row.reference_context?.security_type!=='ETF');
+  }
   function observeBell(){
     const current=frame.scanner?.[$('price-band').value]?.fresh?.rows;
     if(!bellEnabled || feed!=='fresh' || !current || frame.preview || frame.state!=='receiving' ||
@@ -124,6 +127,7 @@ if(typeof document!=='undefined') (()=>{
     let advanced=false;
     const next=new Map();
     for(const row of current){
+      if(!visibleInstrument(row))continue;
       next.set(row.ticker,row);
       if(previousMovers && direction!=='down' && row.ticker.includes(query) &&
          qualifyingUptick(previousMovers.get(row.ticker),row))advanced=true;
@@ -201,6 +205,7 @@ if(typeof document!=='undefined') (()=>{
     const started=performance.now();
     if(stream)stream.close();
     const params=new URLSearchParams({band:$('price-band').value,view:feed});
+    if($('hide-etfs').checked)params.set('hide_etfs','1');
     if(selection && !discover.popped)params.set('symbol',selection);
     stream=new EventSource('/api/trading/stream?'+params);
     const currentStream=stream;
@@ -227,7 +232,7 @@ if(typeof document!=='undefined') (()=>{
         $('chart-status').textContent='Chart update unavailable';
         console.error('Linked chart update failed',err);
       }
-      if(!selection && !discover.popped){const first=frame.scanner?.[$('price-band').value]?.[feed]?.rows?.[0];if(first)select(first.ticker);}
+      if(!selection && !discover.popped){const first=frame.scanner?.[$('price-band').value]?.[feed]?.rows?.find(visibleInstrument);if(first)select(first.ticker);}
       if(!document.hidden)requestAnimationFrame(()=>{
         if(document.hidden)return;
         const sample=frameTiming(measuredFrame,receivedWall,receivedMono,performance.now());
@@ -278,7 +283,7 @@ if(typeof document!=='undefined') (()=>{
     section.parentElement.classList.toggle('with-recent',!section.hidden);
     if(section.hidden)return;
     const hits=group?.recent_movers,now=effectiveNow();
-    const pending=new Map((hits||[]).filter(hit=>direction!=='down' && hit.ticker.includes(query) &&
+    const pending=new Map((hits||[]).filter(hit=>visibleInstrument(hit) && direction!=='down' && hit.ticker.includes(query) &&
       now-hit.market_at<300).map(hit=>[hit.ticker,hit]));
     const count=pending.size;
     // Keep occupied DOM rows and their buttons in place. Reuse vacant slots
@@ -336,7 +341,8 @@ if(typeof document!=='undefined') (()=>{
     let rows=feed==='alerts'?[...(frame.alerts||[])]:[...(view?.rows||[])];
     const dayRank=feed==='leaders'||feed==='companies';
     const field=dayRank?'chg_pct':feed==='alerts'?'move_pct':'move_1m';
-    rows=rows.filter(r=>r.price>=low&&r.price<=high&&(!query||r.ticker.includes(query))&&
+    const hideEtfs=$('hide-etfs').checked;
+    rows=rows.filter(r=>visibleInstrument(r)&&r.price>=low&&r.price<=high&&(!query||r.ticker.includes(query))&&
       (direction==='all'||(direction==='up'?r[field]>0:r[field]<0)));
     const now=effectiveNow();
     const hasLivePrice=r=>dayRank&&n(r.tape_at)&&n(r.tape_price);
@@ -354,7 +360,7 @@ if(typeof document!=='undefined') (()=>{
     // Do not mislabel server events or off-screen lists as visible discoveries.
     const observedRows=rows.map(r=>({...r})),observedFrame=frame,observedFeed=feed;
     if(!document.hidden&&!frame.preview)requestAnimationFrame(()=>{
-      if(document.hidden||feed!==observedFeed||$('price-band').value!==band||connectionLost)return;
+      if(document.hidden||feed!==observedFeed||$('price-band').value!==band||$('hide-etfs').checked!==hideEtfs||connectionLost)return;
       if(observedFrame.state!=='receiving')return;
       const when=new Date().toISOString();
       for(const r of observedRows){
@@ -363,7 +369,7 @@ if(typeof document!=='undefined') (()=>{
           (r.direction==='up'&&r.label==='5% / 5m'?'Squeeze Alert - Up 5% in 5min':
            r.direction==='up'&&r.label==='10% / 10m'?'Squeeze Alert - Up 10% in 10min':'Watchtower '+r.label+' '+r.direction):
           observedFeed==='leaders'?'Top Gainers':observedFeed==='companies'?'Common shares and ADR leaders':observedFeed==='volume'?'Top Volume 5 Minutes':'Watchtower experimental '+observedFeed;
-        const key=[observedFrame.session_date,family,r.ticker,band,query,direction].join('|');
+        const key=[observedFrame.session_date,family,r.ticker,band,query,direction,hideEtfs].join('|');
         if(discoveryKeys.has(key))continue;
         // Bound both arrays and key storage; disclose observations refused at cap.
         if(discoveries.length>=10000){discoveryOmitted++;continue;}
@@ -372,7 +378,7 @@ if(typeof document!=='undefined') (()=>{
           observed_at:when,clock_id:discoveryClock,live:true,evidence:'browser_render_callback',
           source_ref:'Watchtower frame '+observedFrame.version,price:r.price,market_at:r.market_at,
           reference_context:r.reference_context||{float_reference:r.float_reference,rvol_5m:r.rvol_5m,reference_errors:r.reference_errors,inputs_observed_at:r.inputs_observed_at},
-          filters:{band,query,direction},rule_equivalence:'unverified',view:observedFeed});
+          filters:{band,query,direction,hideEtfs},rule_equivalence:'unverified',view:observedFeed});
       }
     });
     $('move-empty').hidden=rows.length>0;
@@ -523,6 +529,7 @@ if(typeof document!=='undefined') (()=>{
   $('symbol-search').oninput=renderRows;$('symbol-search').onkeydown=e=>{if(e.key==='Enter')select(e.target.value.trim().toUpperCase());};
   $('move-filter').onchange=()=>{discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);renderRows();};
   $('price-band').onchange=changeView;
+  $('hide-etfs').onchange=changeView;
   document.querySelectorAll('[data-feed]').forEach(b=>b.onclick=()=>{feed=b.dataset.feed;document.querySelectorAll('[data-feed]').forEach(x=>x.classList.toggle('on',x===b));changeView();});
   $('density').onclick=()=>{const compact=document.body.classList.toggle('compact');$('density').setAttribute('aria-pressed',String(compact));$('density').textContent=compact?'Comfortable view':'Compact view';};
   document.addEventListener('visibilitychange',()=>{tabVisible=!document.hidden;previousVisibleFrame=null;});

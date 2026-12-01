@@ -132,6 +132,25 @@ class TapeTests(unittest.TestCase):
             self.assertEqual(stream.snapshot('APUS')['history'],[])
             self.assertEqual(ranking.call_count,2)
 
+    def test_etf_filter_applies_before_ranking_cap_and_keeps_unclassified_names(self):
+        stream=LiveTape()
+        stream.book=self.book
+        symbols=['F'+str(i) for i in range(100)]
+        for symbol in [*symbols,'STOCK','UNKNOWN']:
+            self.put(1,5,symbol=symbol)
+            self.book.rows[symbol]['chg_pct']=50 if symbol in symbols else 12
+        self.book.etf_symbols=set(symbols[:-1])
+        self.book.security_types={symbols[-1]:'ETF','STOCK':'CS'}
+        with patch('analysis.live_tape.time.time',return_value=self.t+2):
+            def leaders(**kwargs):
+                return stream.snapshot(**kwargs)['scanner']['one_to_twenty']['leaders']
+            broad=leaders()
+            filtered=leaders(ex_etf_band='one_to_twenty')
+            self.assertEqual({r['ticker'] for r in broad['rows']},set(symbols))
+            self.assertEqual([r['ticker'] for r in filtered['rows']],['STOCK','UNKNOWN'])
+            self.assertEqual((filtered['total'],filtered['omitted']),(2,0))
+            self.assertEqual(leaders()['total'],102)
+
     def test_stream_is_opt_in_and_has_single_owner_task(self):
         async def check():
             stream=LiveTape()

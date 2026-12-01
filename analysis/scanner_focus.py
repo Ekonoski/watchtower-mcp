@@ -49,11 +49,13 @@ class ScannerFocus:
             del hits[ticker]
         return [hit for hit in hits.values() if hit['market_at'] <= now]
 
-    def views(self, rows, now, limit=100, day_rows=None):
+    def views(self, rows, now, limit=100, day_rows=None, band_only=None):
         self.attention = {t: a for t, a in self.attention.items()
                           if 0 <= now-a['last_qualified'] <= self.hold_seconds}
         result = {}
         for band, (low, high) in PRICE_BANDS.items():
+            if band_only is not None and band != band_only:
+                continue
             eligible = [r for r in rows if low <= r['price'] <= high]
             active = [r for r in eligible if 0 <= now-r['market_at'] <= MOVING_NOW_MAX_AGE]
             day_pool = rows if day_rows is None else day_rows

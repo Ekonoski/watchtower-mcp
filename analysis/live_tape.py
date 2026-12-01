@@ -320,7 +320,7 @@ class TapeBook:
                 'volume_5m':self.aggregate_windows.reading(r['ticker'],now),
                 **self.reference_context(r['ticker'],now)}
 
-    def scanner_snapshot(self, now):
+    def scanner_snapshot(self, now, *, ex_etf_band=None):
         # Ranking needs only price/moves and observed volume. Resolve expensive
         # historical references for retained rows, not all 15,000 tracked names.
         # Only active rows can enter the volume ranking. Retained rows in
@@ -336,7 +336,11 @@ class TapeBook:
                     prior = self.previous_close.get(trade['ticker'])
                     day_rows[trade['ticker']] = trade if trade['chg_pct'] is not None or not prior else {
                         **trade, 'chg_pct': (trade['price']/prior-1)*100}
-        scanner=self.focus.views(rows,now,day_rows=day_rows.values())
+        day_pool = day_rows.values()
+        if ex_etf_band is not None:
+            rows = [r for r in rows if self.security_type(r['ticker']) != 'ETF']
+            day_pool = [r for r in day_pool if self.security_type(r['ticker']) != 'ETF']
+        scanner=self.focus.views(rows,now,day_rows=day_pool,band_only=ex_etf_band)
         enriched={}
         for group in scanner.values():
             for family in ('leaders','companies','fresh','focus','volume'):
@@ -355,7 +359,9 @@ class TapeBook:
                     # Focus-only hold fields must survive enrichment.
                     group[family]['rows'][i]={**row,**enriched[ticker]}
         if self.continuations:
-            for band in scanner:scanner[band]['continuation']=self.continuations.views[band]
+            for band in scanner:
+                scanner[band]['continuation'] = (self.continuations.views[band] if ex_etf_band is None
+                    else self.continuations.band_view(band, security_type=self.security_type))
         return {'scanner':scanner,'session_date':self.session,'tracked_count':len(self.rows),
                 'market_at':self.last_event_at,'received_at':self.last_message_at,
                 'warm_seconds':max(0,now-self.warm_since) if self.warm_since else 0}
@@ -413,6 +419,7 @@ class LiveTape:
         self.scanner_frame=None
         self.scanner_frame_at=0
         self.scanner_frame_generation=None
+        self.ex_etf_frames={}
         self.selected=None
         self.news_context=None
         self.news_task=None
@@ -733,7 +740,7 @@ class LiveTape:
             await asyncio.sleep(backoff)
             backoff=min(60,backoff*2)
 
-    def snapshot(self, selected=None):
+    def snapshot(self, selected=None, *, ex_etf_band=None):
         # A scanner-only window must not clear the desk's selected news ticker.
         if selected:
             self.selected=selected
@@ -746,7 +753,15 @@ class LiveTape:
             self.scanner_frame=self.book.scanner_snapshot(now)['scanner']
             self.scanner_frame_at=now
             self.scanner_frame_generation=generation
-        result=self.book.snapshot(now,selected=selected,scanner=self.scanner_frame)
+        scanner = self.scanner_frame
+        if ex_etf_band is not None:
+            # Reuse this band's filtered ranks across clients for the same source frame.
+            stamp, filtered = self.ex_etf_frames.get(ex_etf_band, (None, None))
+            if stamp != self.scanner_frame_at:
+                filtered = self.book.scanner_snapshot(now, ex_etf_band=ex_etf_band)['scanner']
+                self.ex_etf_frames[ex_etf_band] = (self.scanner_frame_at, filtered)
+            scanner = filtered
+        result=self.book.snapshot(now,selected=selected,scanner=scanner)
         result['scanner_as_of']=self.scanner_frame_at
         result.update(state=self.state,reason=self.reason,enabled=self.enabled(),
                       market_news_revision=self.market_news.revision if self.market_news else None,

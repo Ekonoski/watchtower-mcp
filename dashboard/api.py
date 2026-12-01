@@ -1958,6 +1958,9 @@ def register_routes(mcp) -> None:
         band = request.query_params.get("band")
         view = request.query_params.get("view")
         scoped = band is not None or view is not None
+        hide_etfs = request.query_params.get("hide_etfs") == "1"
+        if hide_etfs and not scoped:
+            return JSONResponse({"error":"ETF filter requires a scanner view"},status_code=400)
         if scoped and (band not in PRICE_BANDS or
                        view not in ("leaders", "companies", "fresh", "focus", "volume", "continuation", "alerts")):
             return JSONResponse({"error": "invalid scanner view"}, status_code=400)
@@ -1971,7 +1974,7 @@ def register_routes(mcp) -> None:
                 if not _is_authed(request):
                     yield 'event: auth\ndata: {}\n\n'
                     break
-                payload = live_tape.snapshot(symbol or None)
+                payload = live_tape.snapshot(symbol or None, ex_etf_band=band if hide_etfs else None)
                 if scoped:
                     # Send the complete selected view and its qualification evidence.
                     # Recording and older clients still receive the full scanner.
@@ -1981,7 +1984,12 @@ def register_routes(mcp) -> None:
                     if view == "fresh":
                         payload["scanner"][band]["recent_movers"] = [
                             {**hit,"security_type":live_tape.book.security_type(hit["ticker"])}
-                            for hit in live_tape.book.focus.recent_movers(band, payload["sent_at"])]
+                            for hit in live_tape.book.focus.recent_movers(band, payload["sent_at"])
+                            if not hide_etfs or live_tape.book.security_type(hit["ticker"]) != "ETF"]
+                    if hide_etfs and view == "alerts":
+                        payload["alerts"] = [r for r in payload["alerts"]
+                            if live_tape.book.security_type(r["ticker"]) != "ETF"
+                            and (r.get("reference_context") or {}).get("security_type") != "ETF"]
                     payload.pop("rows", None)
                     if view != "alerts":
                         payload.pop("alerts", None)
