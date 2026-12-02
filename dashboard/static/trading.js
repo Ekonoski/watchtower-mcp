@@ -158,16 +158,34 @@ if(typeof document!=='undefined') (()=>{
     countryRequest = new AbortController();
     const badge = $('focus-country');
     badge.hidden = false;
-    badge.textContent = 'Country loading…';
+    badge.textContent = 'HQ loading…';
+    badge.removeAttribute('href');
+    badge.title = 'Looking up issuer headquarters';
     try {
-      const response = await fetch('/api/trading/profile-country?symbol='+encodeURIComponent(symbol), {signal:countryRequest.signal});
+      const response = await fetch('/api/trading/profile-country?basis=hq&symbol='+encodeURIComponent(symbol), {signal:countryRequest.signal});
       if (!response.ok) throw Error('Profile unavailable');
       const data = await response.json();
       if (selection !== symbol || data.ticker !== symbol) return;
-      const name = data.country && countryNames.of(data.country);
-      badge.textContent = name ? 'Country · '+name+' ('+data.country+')' : 'Country unavailable';
+      const place = code => code && countryNames.of(code) ? countryNames.of(code)+' ('+code+')' : '';
+      const hq = place(data.country), profile = place(data.profile_country);
+      if(hq && (data.basis==='filing' || data.basis==='registry')){
+        badge.textContent = data.main_operations_country ? 'Issuer HQ · '+hq+' · Main operations · '+place(data.main_operations_country) : 'HQ · '+hq;
+        badge.href = data.source_url;
+        const source = data.basis==='filing' ? 'Issuer filing reviewed '+data.reviewed_at : 'GLEIF headquarters record updated '+data.source_updated_at;
+        badge.title = [source, data.incorporation_country && 'Incorporated in '+place(data.incorporation_country),
+          profile && profile!==hq && 'Provider profile lists '+profile].filter(Boolean).join(' · ');
+      }else if(data.basis==='fund'){
+        badge.textContent = 'Fund'+(profile?' · Profile '+profile:'');
+        badge.title = 'Fund profile country when available';
+      }else{
+        badge.textContent = profile?'Profile · '+profile+' · HQ unverified':'HQ unavailable';
+        badge.title = data.basis==='registry_unavailable'?'Headquarters registry unavailable':'Issuer headquarters could not be confirmed';
+      }
     } catch (error) {
-      if (error.name !== 'AbortError' && selection === symbol) badge.textContent = 'Country unavailable';
+      if (error.name !== 'AbortError' && selection === symbol){
+        badge.textContent = 'HQ unavailable';
+        badge.title = 'Company profile lookup failed';
+      }
     }
   }
   function select(symbol){

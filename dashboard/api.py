@@ -1862,9 +1862,10 @@ def _fmp_description(ticker: str) -> str:
     return ""
 
 
-def _profile_country(ticker: str) -> str | None:
-    """Read the provider's profile country for this exact security."""
+def _profile_country(ticker: str) -> dict:
+    """Identify the selected security before resolving the issuer's headquarters."""
     import requests
+    from analysis.issuer_country import issuer_country
 
     key = os.environ.get("FMP_API_KEY", "").strip()
     if not key:
@@ -1876,10 +1877,8 @@ def _profile_country(ticker: str) -> str | None:
         raise ValueError("Invalid company profile response")
     for row in rows:
         if row.get("symbol") == ticker:
-            country = (row.get("country") or "").strip().upper()
-            if len(country) == 2 and country.isascii() and country.isalpha():
-                return country
-    return None
+            return issuer_country(row)
+    return {"country": None, "profile_country": None, "basis": "unverified"}
 
 
 def register_routes(mcp) -> None:
@@ -1914,8 +1913,8 @@ def register_routes(mcp) -> None:
             # Provider request exceptions can include a credential in their URL.
             log.warning("Profile country unavailable for %s (%s)", ticker, type(exc).__name__)
             return JSONResponse({"error": "Company profile feed unavailable"}, status_code=503)
-        return JSONResponse({"ticker": ticker, "country": country},
-                            headers={"Cache-Control": "private, max-age=" + ("3600" if country else "60")})
+        return JSONResponse({"ticker": ticker, **country},
+                            headers={"Cache-Control": "private, max-age=" + ("3600" if country["country"] else "60")})
 
     @mcp.custom_route("/api/trading/short-references", methods=["GET"])
     async def trading_short_references(request: Request):

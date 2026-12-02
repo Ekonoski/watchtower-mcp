@@ -99,7 +99,8 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
                 rows = [{'symbol':'OTHER','country':'US'}, {'symbol':'ABC','country':'SG','exchange':'NASDAQ'}]
                 get.return_value.json.return_value = rows
                 response = await route(self.request(query=b'symbol=ABC'))
-                self.assertEqual(json.loads(response.body), {'ticker':'ABC','country':'SG'})
+                self.assertEqual(json.loads(response.body), {'ticker':'ABC','country':None,
+                                 'profile_country':'SG','basis':'unverified'})
                 rows.pop()
                 response = await route(self.request(query=b'symbol=ABC'))
                 self.assertIsNone(json.loads(response.body)['country'])
