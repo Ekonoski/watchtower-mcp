@@ -205,9 +205,17 @@ if(typeof document!=='undefined') (()=>{
     clearTimeout(newsTimer);
     newsPending=true;
     try{
-      const res=await fetch('/api/trading/news');
+      const version=marketNews?.article_version;
+      const res=await fetch('/api/trading/news'+(version?'?known_articles='+encodeURIComponent(version):''));
       if(!res.ok)throw Error('Market news unavailable ('+res.status+')');
       const data=await res.json(), arrived=Date.now()/1000, nextTimes=new Map();
+      if(data.unchanged && version && version===data.article_version){
+        marketNews.sources=data.sources;
+        marketNews.revision=data.revision;
+        newsRefreshFailed=false;
+        showMarketNews();
+        return;
+      }
       for(const item of data.articles){
         const key=JSON.stringify([item.ticker,item.provider,item.url,item.headline,item.published_at]);
         item.tab_seen_at=tabNewsTimes.get(key)??arrived;

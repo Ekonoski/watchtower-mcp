@@ -2050,7 +2050,8 @@ def register_routes(mcp) -> None:
         from analysis.live_tape import live_tape
         if live_tape.market_news is None:
             return JSONResponse({"error":"Market news collector unavailable"},status_code=503)
-        return JSONResponse(live_tape.market_news.reading(), headers={"Cache-Control":"no-store"})
+        return JSONResponse(live_tape.market_news.reading(known_articles=request.query_params.get("known_articles")),
+                            headers={"Cache-Control":"no-store"})
 
     @mcp.custom_route("/api/trading/stream", methods=["GET"])
     async def trading_stream(request: Request):
