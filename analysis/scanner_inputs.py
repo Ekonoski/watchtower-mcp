@@ -114,14 +114,14 @@ class AggregateWindows:
             if old is None:
                 if not retained or second>retained[-1]: retained.append(second)
                 else: insort(retained,second)
-            bars[second]=(volume,end/1000)
+            bars[second]=volume
             if second>newest-300:
-                total+=volume-(old[0] if old else 0)
+                total+=volume-(old if old is not None else 0)
                 if old is None:
                     if not trailing or second>trailing[-1]: trailing.append(second)
                     else: insort(trailing,second)
         while trailing and trailing[0]<=newest-300:
-            total-=bars[trailing.popleft()][0]
+            total-=bars[trailing.popleft()]
         while retained[0]<newest-610:
             del bars[retained.popleft()]
         self.rolling[ticker]=(retained,trailing,total)
@@ -138,7 +138,7 @@ class AggregateWindows:
         retained, _, trailing_volume=self.rolling[ticker]
         end=retained[-1]+1
         complete=self.first_at is not None and end-seconds>=self.first_at
-        volume=trailing_volume if seconds==300 else sum(v[0] for t,v in bars.items() if end-seconds<=t<end)
+        volume=trailing_volume if seconds==300 else sum(v for t,v in bars.items() if end-seconds<=t<end)
         result={'volume':volume if complete else None,
                 'status':'available' if complete else 'warming', 'as_of':end,
                 'age_seconds':now-end,'window_seconds':seconds,
@@ -163,7 +163,7 @@ class AggregateWindows:
         complete=self.first_at is not None and end-300>=self.first_at
         from datetime import datetime
         from zoneinfo import ZoneInfo
-        result={'volume':sum(v[0] for t,v in bars.items() if end-300<=t<end) if complete else None,
+        result={'volume':sum(v for t,v in bars.items() if end-300<=t<end) if complete else None,
             'complete':complete,'as_of':end,'received_at':self.receipts[ticker],
             'age_seconds':now-end,'window_seconds':300,'source':'Massive A.*',
             'trade_scope':'provider_eligible_aggregate_trades','session_scope':'extended_04_20_ET',

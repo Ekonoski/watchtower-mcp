@@ -143,6 +143,21 @@ class ReferenceTests(unittest.TestCase):
         self.assertIsNone(result['history'])
         self.assertIn('Split',result['errors']['history'])
 
+    def test_live_profiles_keep_exact_prefix_and_expire_only_other_sessions(self):
+        book=TapeBook()
+        profile=self.profile()
+        book.apply_references({'ticker':'OLD','history':profile})
+        book.apply_references({'ticker':'CURRENT','history':{**profile,'target_session':'2026-11-03'}})
+        live_profile=book.volume_profiles['OLD']
+        self.assertNotIn('mean_minute_volume',live_profile)
+        self.assertIn('mean_minute_volume',profile)
+        start=datetime.fromisoformat(self.target).replace(hour=4,tzinfo=ET).timestamp()
+        for minute in range(5,961):
+            end=start+minute*60
+            self.assertEqual(baseline_for(profile,end),baseline_for(live_profile,end))
+        book.expire_volume_profiles('2026-11-03')
+        self.assertEqual(list(book.volume_profiles),['CURRENT'])
+
     def test_loaded_history_reaches_scanner_without_lookahead(self):
         book=TapeBook();start=datetime(2026,11,2,7,tzinfo=ET).timestamp()
         record=normalize_massive_float([{'ticker':'TEST','free_float':400000,'effective_date':'2026-10-30'}],'TEST',self.now)

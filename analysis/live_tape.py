@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import time
+from array import array
 from collections import deque
 from bisect import bisect_right
 from functools import lru_cache
@@ -31,6 +32,28 @@ _DISPLAY_TRADE_CODES = frozenset({0, 12, 14, 37, 41, 57, 58, 59, 60})
 @lru_cache(maxsize=16)
 def _session_minute(minute):
     return datetime.fromtimestamp(minute * 60, ET).date().isoformat()
+
+
+def _linux_memory_kib():
+    """Linux process and cgroup breakdown; missing accounting files are omitted."""
+    fields={}
+    try:
+        with open('/proc/self/status') as handle:
+            for line in handle:
+                key,_,value=line.partition(':')
+                if key in ('VmRSS','RssAnon','RssFile','VmHWM'):
+                    fields[key]=int(value.split()[0])
+    except (OSError,ValueError,IndexError):
+        pass
+    try:
+        with open('/sys/fs/cgroup/memory.stat') as handle:
+            for line in handle:
+                key,value=line.split()
+                if key in ('anon','file','kernel','sock'):
+                    fields['cgroup_'+key]=int(value)//1024
+    except (OSError,ValueError):
+        pass
+    return fields
 
 
 class StockConnectionLimit(Exception):
@@ -95,8 +118,20 @@ class TapeBook:
         if result.get('security_type'):
             self.security_types[ticker]=result['security_type']
         self.market_caps[ticker]=result.get('market_cap')
-        self.volume_profiles[ticker]=result.get('history')
+        history=result.get('history')
+        if history:
+            # Live RVOL reads only prefix differences. Keep disk and provider records intact.
+            profile=history.copy()
+            profile.pop('mean_minute_volume',None)
+            profile['mean_cumulative_volume']=array('d',history['mean_cumulative_volume'])
+            self.volume_profiles[ticker]=profile
+        else:
+            self.volume_profiles.pop(ticker,None)
         self.reference_errors[ticker]=result.get('errors',{})
+
+    def expire_volume_profiles(self,target):
+        self.volume_profiles={ticker:profile for ticker,profile in self.volume_profiles.items()
+                              if profile['target_session']==target}
 
     def security_type(self,ticker):
         return self.security_types.get(ticker) or ('ETF' if ticker in self.etf_symbols else None)
@@ -249,7 +284,9 @@ class TapeBook:
         self.lags.append((now-market)*1000)
         if self.warm_since is None:
             self.warm_since = market
-        h = self.history.setdefault(symbol, deque())
+        h = self.history.get(symbol)
+        if h is None:
+            h = self.history[symbol] = deque()
         bar=(market, price, finite(event.get('h')) or price,
              finite(event.get('l')) or price, finite(event.get('o')) or price, finite(event.get('v')))
         # Coalesce intra-second history, but expose the latest price immediately.
@@ -629,9 +666,24 @@ class LiveTape:
                 if batch:await asyncio.gather(*(fetch(t,end) for t in batch))
             await asyncio.sleep(1)
 
+    def memory_counters(self):
+        """Count retained windows by their lengths, without traversing individual events."""
+        book=self.book
+        return {'symbols':len(book.rows),'trade_seconds':sum(map(len,book.history.values())),
+                'volume_seconds':sum(map(len,book.aggregate_windows.bars.values())),
+                'rvol_profiles':len(book.volume_profiles),
+                'session_names_by_band':{k:len(v) for k,v in book.focus.session_names.items()},
+                'journal_pending_bytes':self.journal.pending_bytes if self.journal else None}
+
     async def load_scanner_references(self):
         loader=self.scanner_loader
+        next_memory_sample=0
         while self.enabled():
+            if time.monotonic()>=next_memory_sample:
+                next_memory_sample=time.monotonic()+1800
+                counters=self.memory_counters()
+                counters.update(await asyncio.to_thread(_linux_memory_kib))
+                log.info("Scanner memory sample (KiB for memory fields): %s",counters)
             now=time.time();target=datetime.fromtimestamp(now,ET).date().isoformat()
             catalog_day=datetime.fromtimestamp(loader.provider.float_catalog_at,ET).date().isoformat() if loader.provider.float_catalog_at else None
             if (catalog_day!=target and now-(self.float_catalog_attempt_at or 0)>1800
@@ -642,6 +694,8 @@ class LiveTape:
             names=list(dict.fromkeys(self.displayed_reference_names(now)+[r['ticker'] for r in candidates[:30]]))
             group=(self.scanner_frame or {}).get('one_to_twenty',{}) if 0<=now-self.scanner_frame_at<15 else {}
             leaders={r['ticker'] for r in group.get('leaders',{}).get('rows',[])[:10]}
+            if target!=loader.target:
+                self.book.expire_volume_profiles(target)
             loader.request(names,target,now,leaders=leaders)
             self.book.deferred_references=loader.deferred
             if not loader.pending:
@@ -649,7 +703,7 @@ class LiveTape:
             ticker=loader.pending.pop(0);loader.attempted[ticker]=now;loader.status='loading '+ticker
             try:
                 result=await asyncio.to_thread(loader.fetch_one,ticker,target)
-                loader.loaded[ticker]=result
+                loader.loaded[ticker]={'errors':result.get('errors')}
                 if result.get('errors'):loader.errors[ticker]=result['errors']
                 else:loader.errors.pop(ticker,None)
                 self.book.apply_references(result)

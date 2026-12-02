@@ -16,6 +16,37 @@ class Registry:
         return register
 
 class StreamRoutes(unittest.IsolatedAsyncioTestCase):
+    async def test_news_refresh_preserves_health_and_invalidates_on_changes(self):
+        from analysis.market_news import MarketNews
+        from analysis.live_tape import live_tape
+        wire = MarketNews(None)
+        route = self.registry.routes['/api/trading/news']
+        async def read(version=''):
+            response = await route(self.request(query=('known_articles='+version).encode()))
+            return json.loads(response.body)
+        async def poll(rows, now):
+            with patch.object(wire, 'fetch', return_value=(rows,0,False)), \
+                 patch('analysis.market_news.time.time', return_value=now), \
+                 patch('analysis.market_news.asyncio.sleep', side_effect=asyncio.CancelledError):
+                with self.assertRaises(asyncio.CancelledError):
+                    await wire.poll('FMP stock')
+        row = dict(ticker='TEST', url='https://example.com', headline='News', published_at=100)
+        with patch.object(api, '_is_authed', return_value=True), patch.object(live_tape,'market_news',wire):
+            old = (await read())['article_version']
+            await poll([row],101)
+            full = await read(old)
+            self.assertEqual(full['articles'][0]['headline'],'News')
+            await poll([row],102)
+            same = await read(full['article_version'])
+            self.assertTrue(same['unchanged'])
+            self.assertNotIn('articles',same)
+            self.assertEqual(same['sources']['FMP stock']['checked_at'],102)
+            await poll([],86501)
+            expired = await read(full['article_version'])
+            self.assertEqual(expired['articles'],[])
+            with patch.object(live_tape,'market_news',MarketNews(None)):
+                self.assertEqual((await read(expired['article_version']))['articles'],[])
+
     def setUp(self):
         self.registry=Registry();api.register_routes(self.registry)
         self.route=self.registry.routes['/api/trading/stream']
@@ -68,7 +99,8 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
                 rows = [{'symbol':'OTHER','country':'US'}, {'symbol':'ABC','country':'SG','exchange':'NASDAQ'}]
                 get.return_value.json.return_value = rows
                 response = await route(self.request(query=b'symbol=ABC'))
-                self.assertEqual(json.loads(response.body), {'ticker':'ABC','country':'SG'})
+                self.assertEqual(json.loads(response.body), {'ticker':'ABC','country':None,
+                                 'profile_country':'SG','basis':'unverified'})
                 rows.pop()
                 response = await route(self.request(query=b'symbol=ABC'))
                 self.assertIsNone(json.loads(response.body)['country'])

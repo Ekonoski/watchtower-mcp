@@ -3,6 +3,7 @@ import asyncio
 from html import unescape
 import re
 import time
+from uuid import uuid4
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 
@@ -42,6 +43,7 @@ class MarketNews:
         self.last_success = {}
         self.initialized_sources = set()
         self.revision = 0
+        self.article_version = uuid4().hex
 
     def fetch(self, source, since):
         rows = []
@@ -80,17 +82,15 @@ class MarketNews:
             now = time.time()
             delay = 15 if source in RSS_FEEDS else 30
             since = max(now-86400, self.last_success.get(source, 0)-900)
+            added = False
             try:
                 rows, invalid, capped = await asyncio.to_thread(self.fetch, source, since)
-                added = False
                 for row in rows:
                     key = (source,row["ticker"],row["url"],row["headline"],row["published_at"])
                     if key not in self.items:
                         row['initial_load'] = source not in self.initialized_sources
                         self.items[key] = row
                         added = True
-                if added:
-                    self.revision = time.time()
                 self.initialized_sources.add(source)
                 if not capped:
                     self.last_success[source] = now
@@ -99,13 +99,22 @@ class MarketNews:
                 self.health[source] = dict(checked_at=time.time(), error=str(exc))
                 if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code in (403, 429):
                     delay = 300
+            previous_count = len(self.items)
             self.items = {k:v for k,v in self.items.items() if v["published_at"] >= now-86400}
+            if added or len(self.items) != previous_count:
+                self.revision = time.time()
+                self.article_version = uuid4().hex
             await asyncio.sleep(delay)
 
     async def run(self):
         await asyncio.gather(*(self.poll(source) for source in SOURCES))
 
-    def reading(self, ticker=None):
+    def reading(self, ticker=None, *, known_articles=None):
+        status = {"revision": self.revision, "sources": {s:self.health.get(s, {}) for s in SOURCES}}
+        if ticker is None:
+            status["article_version"] = self.article_version
+            if known_articles == self.article_version:
+                return {**status, "unchanged": True}
         rows = sorted((r for r in self.items.values() if ticker is None or r["ticker"] == ticker),
                       key=lambda r:r["published_at"], reverse=True)
-        return {"articles":rows, "revision":self.revision, "sources":{s:self.health.get(s, {}) for s in SOURCES}}
+        return {**status, "articles": rows}
