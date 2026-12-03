@@ -1,9 +1,18 @@
 """Direct, dated news context. No generated buy calls and no price-alert gate."""
 import re
 import time
+from html import unescape
 from datetime import datetime,timezone
 from urllib.parse import urlencode,urlsplit
 from analysis.scanner_reference_data import ET
+
+EXCHANGE_SYMBOL = re.compile(r'\b(?i:NASDAQ(?:\s+(?:CM|GM|GS))?|NYSE(?:\s+(?:American|Arca))?|AMEX|OTCQ[XB])\s*:\s*([A-Z][A-Z0-9]*(?:[.\-][A-Z0-9]+)?)\b')
+WIRE_DOMAINS = ('thenewswire.com','globenewswire.com','prnewswire.com','newsfilecorp.com','businesswire.com','accessnewswire.com')
+
+
+def is_wire_url(url):
+    host = urlsplit(url or '').hostname or ''
+    return any(host == domain or host.endswith('.'+domain) for domain in WIRE_DOMAINS)
 
 
 def article(row,provider,kind,ticker,received):
@@ -21,16 +30,28 @@ def article(row,provider,kind,ticker,received):
     if parsed.scheme not in ('https','http') or not parsed.hostname or parsed.username:url=None
     publisher=row.get('publisher') or row.get('site') or provider
     if isinstance(publisher,dict):publisher=publisher.get('name') or provider
-    return {'headline':title,'url':url,'provider':provider,'publisher':publisher,'kind':kind,
+    evidence = {}
+    if is_wire_url(url):
+        # Only the opening announcement. Contacts, legal disclaimers and linked
+        # recommendations farther down the page may mention unrelated issuers.
+        body = unescape(str(row.get('text') or row.get('description') or ''))
+        opening = re.sub(r'<[^>]*>', ' ', body, flags=re.S).strip()
+        opening = re.split(r'\n\s*\n|\bForward[- ]Looking Statements\b|(?:^|\n)About\s',
+                           opening,maxsplit=1,flags=re.I)[0][:1600]
+        symbols = list(dict.fromkeys(EXCHANGE_SYMBOL.findall(title+' '+opening)))
+        if symbols:
+            evidence['release_symbols'] = symbols
+    return {**evidence,'headline':title,'url':url,'provider':provider,'publisher':publisher,'kind':kind,
         'published_at':published,'published_raw':raw,'publication_timezone_note':'Naive FMP date interpreted as America/New_York' if assumed else 'Provider timezone explicit',
         'first_seen_at':received,'catalyst_assessment':'unclassified; read original source'}
 
 
 class NewsContext:
-    def __init__(self,provider):
+    def __init__(self,provider,attributed_symbols=None):
         self.provider=provider;self.rows={};self.first_seen={}
+        self.attributed_symbols=attributed_symbols
 
-    def fetch(self,ticker):
+    def fetch(self,ticker,observations=None):
         if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker):raise ValueError('Invalid ticker')
         items=[];errors={};coverage={};invalid=0
         endpoints=[('Massive','article','https://api.massive.com/v2/reference/news?'+urlencode({'ticker':ticker,'limit':20,'order':'desc','sort':'published_utc'}),'massive'),
@@ -49,6 +70,10 @@ class NewsContext:
                         if not item:continue
                         key=(provider,item['url'],item['headline'],item['published_raw'])
                         item['first_seen_at']=self.first_seen.setdefault(key,received)
+                        if observations is not None:
+                            observations.append(item)
+                        if self.attributed_symbols and ticker not in self.attributed_symbols({**item,'ticker':ticker}):
+                            continue
                         items.append(item)
                     except (ValueError,TypeError,AttributeError):invalid+=1
             except Exception as exc:errors[source]=str(exc)

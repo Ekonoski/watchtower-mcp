@@ -17,4 +17,12 @@ assert.equal(merged.length,1);
 assert.deepEqual(merged[0].sources,['FMP releases','TMX Newsfile']);
 assert.equal(merged[0].first_seen_at,110);
 assert.equal(merged[0].tab_seen_at,115);
+const partner={...story,ticker:'GIXI',provider:'FMP stock',provider_ticker:'JYNT',
+  ticker_basis:'Company identified in the release',first_seen_at:110,tab_seen_at:115};
+const joined=groupHeadlines([partner,{...partner,headline:'Alternate edition',provider:'FMP burst stock',
+  first_seen_at:500,tab_seen_at:502},{...partner,ticker:'OTHER'}]);
+assert.equal(joined.length,2);
+assert.equal(joined[0].first_seen_at,110);
+assert.equal(joined[0].provider_ticker,'JYNT');
+assert.deepEqual(joined[0].sources,['FMP stock','FMP burst stock']);
 console.log('Browser timing tests passed');

@@ -153,6 +153,28 @@ class StreamRoutes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(asc['rows'][0]['ticker'],'T0')
             self.assertEqual((await page(b''))['rows'][:3],list(hits.values())[:3])
 
+    async def test_first_burst_stream_skips_old_hits_filters_and_sends_new_hit_once(self):
+        from analysis.live_tape import TapeBook,live_tape
+        book=TapeBook()
+        old=dict(ticker='OLD',sequence=1,price=2,received_at=100,market_at=100)
+        book.burst_events.append(old)
+        book.burst_sequence=1
+        req=self.request(query=b"band=one_to_twenty&view=leaders&bursts=1&hide_etfs=1")
+        def snap(*a,**k):return {'scanner':{'one_to_twenty':{'leaders':{'rows':[]}}},'sent_at':100}
+        with patch.object(live_tape,'book',book),patch.object(api,'_is_authed',return_value=True), \
+             patch.object(req,'is_disconnected',new_callable=AsyncMock,return_value=False), \
+             patch.object(live_tape,'ensure_started',new_callable=AsyncMock),patch.object(live_tape,'snapshot',side_effect=snap):
+            stream=(await self.route(req)).body_iterator
+            async def frame():return json.loads((await anext(stream)).split('data: ')[1])
+            self.assertNotIn('first_bursts',await frame())
+            book.etf_symbols={'ETF'}
+            for seq,t,p in [(2,'QXL',2.46),(3,'ETF',2),(4,'OUT',22)]:
+                book.burst_sequence=seq
+                book.burst_events.append({**old,'ticker':t,'sequence':seq,'price':p})
+            self.assertEqual([x['ticker'] for x in (await frame())['first_bursts']],['QXL'])
+            self.assertNotIn('first_bursts',await frame())
+            await stream.aclose()
+
     async def test_leaders_can_observe_moving_now_in_the_same_stream(self):
         row = dict(ticker="APUS", market_at=35, price=5, move_1m=7, security_type="CS")
         group = {"leaders": {"rows": []}, "fresh": {"rows": [{**row, "unrelated": 3}],
