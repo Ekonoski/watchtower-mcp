@@ -33,9 +33,9 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual((fixed['provider_ticker'],fixed['first_seen_at']),('QMCO',20))
         self.assertEqual(wire.reading('QMCO')['articles'],[])
         joint = {**row, 'headline':row['headline']+' with Quantum Corporation (NASDAQ: QMCO)'}
-        self.assertIs(wire.mapped(joint),joint)
+        self.assertEqual(set(wire.attributed_symbols(joint)),{'QMCO','QXL'})
         wire.issuers=issuer_index([('QXL','Quantum X Labs Inc.'),('OTHER','Quantum X Labs Ltd.')])
-        self.assertEqual(wire.reading('QMCO')['articles'],[row])
+        self.assertEqual(wire.reading('QMCO')['articles'],[{**row,'ticker_basis':'Provider ticker only'}])
 
     def test_burst_polls_release_without_ticker_selection_and_stops_on_match(self):
         wire = MarketNews(None)
@@ -51,11 +51,51 @@ class CoverageTests(unittest.TestCase):
         with patch('analysis.market_news.time.time',side_effect=lambda:now[0]), \
              patch('analysis.market_news.asyncio.sleep',side_effect=advance), \
              patch('analysis.market_news.asyncio.to_thread',new_callable=AsyncMock,
-                   side_effect=[([],0),([release],0)]) as fetch:
+                   side_effect=[([],0),([release],0),([release],0)]) as fetch:
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(wire.watch_bursts(book))
-        self.assertEqual(fetch.call_count,2)
-        self.assertEqual(wire.reading('QXL')['articles'],[release])
+        self.assertEqual([call.args[-1] for call in fetch.call_args_list],
+                         ['FMP burst releases','FMP burst stock','FMP burst releases'])
+        self.assertEqual(len(wire.reading('QXL')['articles']),2)
+
+    def test_gixi_global_selected_and_burst_news_agree(self):
+        from analysis.scanner_news import NewsContext
+        wire=MarketNews(Mock())
+        raw=dict(symbol='JYNT',publisher='TheNewswire',publishedDate='2026-12-03 07:00:00',
+                 url='https://www.thenewswire.com/press-releases/1BjjFeG5w',
+                 title='Starmet Ventures Announces Shareholders Agreement With Deliverz AI',
+                 text='Starmet Ventures Inc. (CSE: STAR) entered into an agreement with Deliverz AI Ltd., '
+                      'a wholly-owned subsidiary of Gix Internet Ltd. (Nasdaq: GIXI; TASE: GIX).')
+        now = datetime(2026,12,3,9,tzinfo=ET).timestamp()
+        def get(url,provider):
+            if provider=='massive': return {'results':[]}
+            if 'press-releases' in url: return []
+            return [{**raw,'symbol':'GIXI' if 'symbols=GIXI' in url else 'JYNT'}]
+        wire.provider.get.side_effect=get
+        with patch('time.time',return_value=now):
+            rows,_,_=wire.fetch('FMP stock',now-3600)
+            wire.store('FMP stock',rows[0])
+            story,=wire.reading('GIXI')['articles']
+            self.assertEqual((story['provider_ticker'],story['first_seen_at']),('JYNT',now))
+            self.assertEqual(wire.reading('JYNT')['articles'],[])
+            ctx=NewsContext(wire.provider,wire.attributed_symbols)
+            self.assertEqual(ctx.fetch('JYNT')['articles'],[])
+            self.assertEqual(ctx.fetch('GIXI')['articles'][0]['url'],raw['url'])
+            self.assertEqual(wire.fetch_burst('GIXI','FMP burst stock')[0][0]['url'],raw['url'])
+            self.assertEqual(wire.fetch_burst('GIXI','FMP burst releases'),([],0))
+        # A shorter syndicated copy shares the original release's evidence.
+        copy={**rows[0],'headline':'Starmet deal','release_symbols':[]}
+        wire.store('another edition',copy)
+        self.assertEqual(len(wire.reading('GIXI')['articles']),2)
+        self.assertEqual(wire.reading('JYNT')['articles'],[])
+
+    def test_joint_release_keeps_named_issuer_and_both_explicit_partners(self):
+        from analysis.market_news import issuer_index
+        wire=MarketNews(None)
+        wire.issuers=issuer_index([('AAA','Example Holdings Inc.')])
+        row=dict(ticker='AAA',headline='Example Holdings to work with partners on new project',
+                 url='https://www.thenewswire.com/press-releases/test',release_symbols=['BBB','CCC'])
+        self.assertEqual(set(wire.attributed_symbols(row)),{'AAA','BBB','CCC'})
 
     def test_story_with_multiple_providers_and_unselected_ticker(self):
         wire = MarketNews(None)

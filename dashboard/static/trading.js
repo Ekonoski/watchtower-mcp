@@ -21,11 +21,14 @@ function frameTiming(frame, receivedWallMs, receivedMonoMs, callbackMonoMs) {
 function groupHeadlines(items){
   const groups=new Map();
   for(const item of items){
-    const key=JSON.stringify([item.ticker,item.url||item.provider,item.headline,item.published_at]);
+    const key=JSON.stringify(/^https?:\/\/[^/]+\/[^?#/]/i.test(item.url||'')
+      ? [item.ticker,item.url,item.published_at]
+      : [item.ticker,item.url||item.provider,item.headline,item.published_at]);
     const prior=groups.get(key);
     if(!prior){groups.set(key,{...item,sources:[item.provider]});continue;}
     const earliest=item.first_seen_at<prior.first_seen_at?item:prior;
-    groups.set(key,{...earliest,provider_ticker:prior.provider_ticker||item.provider_ticker,sources:[...new Set([...prior.sources,item.provider])],
+    const evidence=[prior,item].find(row=>row.ticker_basis && row.ticker_basis!=='Provider ticker only');
+    groups.set(key,{...earliest,ticker_basis:evidence?.ticker_basis||earliest.ticker_basis,provider_ticker:prior.provider_ticker||item.provider_ticker,sources:[...new Set([...prior.sources,item.provider])],
       tab_seen_at:Math.min(prior.tab_seen_at,item.tab_seen_at)});
   }
   return [...groups.values()];
@@ -562,7 +565,8 @@ if(typeof document!=='undefined') (()=>{
           }
           cells.push(display+(stamp?'<small>'+esc(stamp)+'</small>':''));
           classes.push(value==='—'?'missing':'');
-          titles.push(col==='news'?(newsBand?'Latest headline · '+title:frame.preview?'Recorded news unavailable':!marketNews||newsRefreshFailed?'News feed unavailable':title):title||'');
+          const basis=story?.ticker_basis?[story.ticker_basis,story.provider_ticker?'provider tagged '+story.provider_ticker:''].filter(Boolean).join(' · '):'';
+          titles.push(col==='news'?(newsBand?['Latest headline',title,basis].filter(Boolean).join(' · '):frame.preview?'Recorded news unavailable':!marketNews||newsRefreshFailed?'News feed unavailable':title):title||'');
         }
       }
       cells.forEach((html,i)=>{

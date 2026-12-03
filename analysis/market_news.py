@@ -6,11 +6,11 @@ import time
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
-from analysis.scanner_news import article
+from analysis.scanner_news import article, EXCHANGE_SYMBOL, is_wire_url
 
 TECH_FEED = "https://rss.investorbrandnetwork.com/tmw/feed/"
 RSS_FEEDS = {"TechMediaWire": TECH_FEED,
@@ -19,8 +19,8 @@ RSS_FEEDS = {"TechMediaWire": TECH_FEED,
              "TMX Newsfile": "https://feeds.newsfilecorp.com/global/Last25Stories"}
 SOURCES = (*RSS_FEEDS, "FMP stock", "FMP releases")
 BURST_SOURCE = "FMP burst releases"
+BURST_FEEDS = {BURST_SOURCE: ('press-releases','press_release'), 'FMP burst stock': ('stock','article')}
 ISSUER_ACTION = re.compile(r'\s+(?:aligns|announces|reports|launches|introduces|completes|appoints|achieves|files|signs|unveils|demonstrates)\b',re.I)
-EXCHANGE_SYMBOL = re.compile(r'\b(?i:NASDAQ(?:\s+(?:CM|GM|GS))?|NYSE(?:\s+(?:American|Arca))?|AMEX|OTCQ[XB])\s*:\s*([A-Z][A-Z0-9.\-]{0,12})\b')
 
 
 def issuer_key(name):
@@ -65,25 +65,44 @@ class MarketNews:
         self.revision = 0
         self.article_version = uuid4().hex
         self.issuers = {}
+        self.release_symbols = {}
 
-    def mapped(self, row):
-        if 'globenewswire' != re.sub(r'\s+', '', str(row.get('publisher','')).lower()):
-            return row
-        # A direct wire symbol is explicitly named in the publisher's text.
-        # Keep it even if a different company leads a joint announcement.
-        if row.get('ticker') and (row.get('provider') == 'GlobeNewswire' or
-                row['ticker'] in EXCHANGE_SYMBOL.findall(row['headline'])):
-            return row
-        subject = ISSUER_ACTION.split(row['headline'], maxsplit=1)
-        symbol = self.issuers.get(issuer_key(subject[0])) if len(subject)==2 else None
-        if symbol and symbol != row['ticker']:
-            return {**row,'ticker':symbol,'provider_ticker':row['ticker'],'ticker_basis':'Release headline matches listed issuer'}
-        return row
+    def attributed_symbols(self, row, *, allow_provider=True):
+        ticker = row['ticker']
+        url = row.get('url')
+        symbols = dict.fromkeys(row.get('release_symbols', ()))
+        symbols.update(dict.fromkeys(self.release_symbols.get(url, ())))
+        if (str(row.get('publisher','')).lower().replace(' ','') == 'globenewswire' or
+                is_wire_url(url)):
+            symbols.update(dict.fromkeys(EXCHANGE_SYMBOL.findall(row['headline'])))
+            subject = ISSUER_ACTION.split(row['headline'], maxsplit=1)
+            issuer = self.issuers.get(issuer_key(subject[0])) if len(subject)==2 else None
+            if issuer:
+                symbols[issuer] = None
+            elif symbols and ticker:
+                # A title can name the provider's company without printing its
+                # ticker, while the body prints only the counterparty's ticker.
+                words = re.findall(r'[a-z0-9]+',row['headline'].lower())
+                if any(self.issuers.get(' '.join(words[:n])) == ticker
+                       for n in range(2,min(12,len(words))+1)):
+                    symbols[ticker] = None
+        if ticker and row.get('provider') in RSS_FEEDS:
+            symbols[ticker] = None
+        return tuple(symbols) or ((ticker,) if allow_provider else ())
 
     def store(self, source, row):
         key = (source,row['ticker'],row['url'],row['headline'],row['published_at'])
+        url = row.get('url')
+        explicit = row.get('release_symbols', ())
+        evidence_changed = False
+        if url and explicit and urlsplit(url).path.strip('/'):
+            before = self.release_symbols.get(url, ())
+            combined = tuple(dict.fromkeys((*before,*explicit)))
+            if combined != before:
+                self.release_symbols[url] = combined
+                evidence_changed = True
         if key in self.items:
-            return False
+            return evidence_changed
         self.items[key] = row
         return True
 
@@ -144,6 +163,9 @@ class MarketNews:
                     delay = 300
             previous_count = len(self.items)
             self.items = {k:v for k,v in self.items.items() if v["published_at"] >= now-86400}
+            if len(self.items) != previous_count:
+                retained_urls = {row['url'] for row in self.items.values()}
+                self.release_symbols = {url:syms for url,syms in self.release_symbols.items() if url in retained_urls}
             if added or len(self.items) != previous_count:
                 self.changed()
             await asyncio.sleep(delay)
@@ -156,19 +178,29 @@ class MarketNews:
 
     def reading(self, ticker=None, *, known_articles=None):
         status = {"revision": self.revision, "sources": {s:self.health.get(s, {}) for s in SOURCES}}
-        if BURST_SOURCE in self.health:
-            status["sources"][BURST_SOURCE] = {**self.health[BURST_SOURCE], 'on_demand':True}
+        for source in BURST_FEEDS:
+            if source in self.health:
+                status["sources"][source] = {**self.health[source], 'on_demand':True}
         if ticker is None:
             status["article_version"] = self.article_version
             if known_articles == self.article_version:
                 return {**status, "unchanged": True}
-        mapped = map(self.mapped,self.items.values())
-        rows = sorted((r for r in mapped if ticker is None or r["ticker"] == ticker),
-                      key=lambda r:r["published_at"], reverse=True)
+        rows = []
+        for row in self.items.values():
+            verified = self.attributed_symbols(row, allow_provider=False)
+            for symbol in verified or (row['ticker'],):
+                if ticker is None or ticker == symbol:
+                    item = {**row,'ticker':symbol,'ticker_basis':
+                            'Company identified in the release' if verified else 'Provider ticker only'}
+                    if row['ticker'] and symbol != row['ticker']:
+                        item['provider_ticker'] = row['ticker']
+                    rows.append(item)
+        rows.sort(key=lambda r:r["published_at"], reverse=True)
         return {**status, "articles": rows}
 
-    def fetch_burst(self,ticker):
-        url = 'https://financialmodelingprep.com/stable/news/press-releases?'+urlencode({'symbols':ticker,'limit':5})
+    def fetch_burst(self,ticker,source):
+        path,kind = BURST_FEEDS[source]
+        url = 'https://financialmodelingprep.com/stable/news/'+path+'?'+urlencode({'symbols':ticker,'limit':5})
         raw = self.provider.get(url,'fmp')
         if not isinstance(raw,list):
             raise ValueError('Invalid ticker release response')
@@ -177,7 +209,7 @@ class MarketNews:
         invalid = 0
         for item in raw:
             try:
-                release = article(item,BURST_SOURCE,'press_release',ticker,now)
+                release = article(item,source,kind,ticker,now)
             except (ValueError,TypeError,AttributeError):
                 invalid += 1
                 continue
@@ -191,24 +223,26 @@ class MarketNews:
         while True:
             now = time.time()
             delay = 3
-            recent = {h['ticker']:h['market_at'] for h in book.burst_events if now-h['market_at']<=600}
+            recent = {(h['ticker'],source):h['market_at'] for h in book.burst_events
+                      if now-h['market_at']<=600 for source in BURST_FEEDS}
             checked = {k:v for k,v in checked.items() if k in recent}
             found = {k:v for k,v in found.items() if k in recent}
             due = [t for t,at in recent.items() if now-checked.get(t,0)>=30 and found.get(t,0)<at]
             if due:
-                ticker = min(due,key=lambda t:(checked.get(t,0),-recent[t]))
-                checked[ticker] = now
+                lookup = min(due,key=lambda t:(checked.get(t,0),-recent[t]))
+                ticker,source = lookup
+                checked[lookup] = now
                 try:
-                    releases,invalid = await asyncio.to_thread(self.fetch_burst,ticker)
+                    releases,invalid = await asyncio.to_thread(self.fetch_burst,ticker,source)
                     changed = False
                     for row in releases:
-                        changed |= self.store(BURST_SOURCE,row)
-                        if self.mapped(row)['ticker']==ticker and row['published_at']>=recent[ticker]-60:
-                            found[ticker] = recent[ticker]
+                        changed |= self.store(source,row)
+                        if ticker in self.attributed_symbols(row) and row['published_at']>=recent[lookup]-60:
+                            found[lookup] = recent[lookup]
                     if changed:
                         self.changed()
-                    self.health[BURST_SOURCE] = dict(checked_at=time.time(),ticker=ticker,invalid=invalid)
+                    self.health[source] = dict(checked_at=time.time(),ticker=ticker,invalid=invalid)
                 except Exception as exc:
-                    self.health[BURST_SOURCE] = dict(checked_at=time.time(),ticker=ticker,error=str(exc))
-                    delay = 60
+                    self.health[source] = dict(checked_at=time.time(),ticker=ticker,error=str(exc))
+                    checked[lookup] = now + 30
             await asyncio.sleep(delay)

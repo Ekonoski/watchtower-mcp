@@ -634,12 +634,14 @@ class LiveTape:
             ticker=self.selected
             if ticker and time.time()-self.news_context.rows.get(ticker,{}).get('checked_at',0)>=60:
                 try:
-                    result = await asyncio.to_thread(self.news_context.fetch,ticker)
+                    observations = []
+                    await asyncio.to_thread(self.news_context.fetch,ticker,observations)
                     updated = False
-                    for row in result['articles']:
-                        if row['kind']=='press_release' and row['published_at']>=time.time()-86400:
-                            updated |= self.market_news.store('FMP selected releases',
-                                {**row,'ticker':ticker,'provider':'FMP selected releases','initial_load':False})
+                    for row in observations:
+                        if row['published_at'] >= time.time()-86400:
+                            source = f"{row['provider']} selected {row['kind']}"
+                            updated |= self.market_news.store(source,
+                                {**row,'ticker':ticker,'provider':source,'initial_load':False})
                     if updated:self.market_news.changed()
                 except Exception as exc:log.warning('Selected-symbol news unavailable: %s',exc)
             await asyncio.sleep(1)
@@ -759,7 +761,7 @@ class LiveTape:
         from analysis.market_news import MarketNews
         news_provider = Providers(key,os.getenv('FMP_API_KEY'))
         self.market_news = MarketNews(news_provider)
-        self.news_context = NewsContext(news_provider,self.market_news.mapped)
+        self.news_context = NewsContext(news_provider,self.market_news.attributed_symbols)
         self.market_news_task = asyncio.create_task(self.market_news.run(self.book))
         self.company_catalog_task = asyncio.create_task(self.refresh_company_catalog())
         self.news_task=asyncio.create_task(self.load_selected_news())
