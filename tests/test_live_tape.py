@@ -18,6 +18,28 @@ class TapeTests(unittest.TestCase):
         self.put(0)
         self.assertIsNone(self.book.rows['TEST']['move_1m'])
         self.assertIsNone(self.book.rows['TEST']['chg_pct'])
+
+    def test_first_burst_is_once_per_gap_counts_trades_and_ignores_reconnects(self):
+        def put(t,price,size):
+            event=self.trade(t,price)
+            event['s']=size
+            return self.book.ingest(event,self.t+t+.01)
+        put(0,2.35,200)
+        put(176,2.42,400)
+        put(176.005,2.45,599)
+        self.assertFalse(self.book.burst_events)
+        put(176.027,2.46,96)
+        hit,=self.book.burst_events
+        self.assertEqual((hit['price'],hit['trades'],hit['shares']),(2.46,3,1095))
+        put(177,3,5000)
+        self.assertEqual(len(self.book.burst_events),1)
+        self.book.reset_windows()
+        for i in range(4):put(300+i,4+i,1000)
+        self.assertFalse(self.book.burst_events)
+        put(400,10,100)
+        put(411,11,1000)
+        put(412,12,1000)
+        self.assertFalse(self.book.burst_events)
     def test_causal_move_and_threshold_cross(self):
         for i in range(301):self.put(i,5 if i<300 else 5.26)
         self.assertAlmostEqual(self.book.rows['TEST']['move_5m'],5.2)

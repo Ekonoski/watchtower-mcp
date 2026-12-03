@@ -27,8 +27,9 @@ def article(row,provider,kind,ticker,received):
 
 
 class NewsContext:
-    def __init__(self,provider):
+    def __init__(self,provider,issuer_map=None):
         self.provider=provider;self.rows={};self.first_seen={}
+        self.issuer_map=issuer_map
 
     def fetch(self,ticker):
         if not re.fullmatch(r'[A-Z0-9.\-]{1,16}',ticker):raise ValueError('Invalid ticker')
@@ -47,6 +48,8 @@ class NewsContext:
                     try:
                         item=article(row,provider,kind,ticker,received)
                         if not item:continue
+                        if self.issuer_map and self.issuer_map({**item,'ticker':ticker})['ticker']!=ticker:
+                            continue
                         key=(provider,item['url'],item['headline'],item['published_raw'])
                         item['first_seen_at']=self.first_seen.setdefault(key,received)
                         items.append(item)

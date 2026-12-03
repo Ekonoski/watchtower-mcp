@@ -94,6 +94,9 @@ class TapeBook:
         self.warm_since = None
         self.cooled = {}
         self.trade_sequence = {}
+        self.burst_windows = {}
+        self.burst_events = deque(maxlen=128)
+        self.burst_sequence = 0
         self.filtered_conditions = 0
         self.volume_state = {}
         self.snapshot_volumes = {}
@@ -179,6 +182,8 @@ class TapeBook:
         self.cooled.clear()
         self.warm_since = None
         self.trade_sequence.clear()
+        self.burst_windows.clear()
+        self.burst_events.clear()
         self.focus.reset(new_session)
         self.aggregate_windows.reset()
         self.observed_highs.clear()
@@ -285,6 +290,7 @@ class TapeBook:
         if self.warm_since is None:
             self.warm_since = market
         h = self.history.get(symbol)
+        previous_trade = h[-1] if h else None
         if h is None:
             h = self.history[symbol] = deque()
         bar=(market, price, finite(event.get('h')) or price,
@@ -306,6 +312,21 @@ class TapeBook:
             if ref is None or market-seconds-ref[0] > 15:
                 return None
             return (price/ref[1]-1)*100
+        if previous_trade and market-previous_trade[0] >= 60:
+            self.burst_windows[symbol] = [market, previous_trade[1], 0, 0]
+        burst = self.burst_windows.get(symbol)
+        if burst is not None:
+            if market-burst[0] > 10:
+                del self.burst_windows[symbol]
+            else:
+                burst[2] += 1
+                burst[3] += bar[5] or 0
+                if burst[2]>=3 and burst[3]>=1000 and 1<=price<=20 and price>=burst[1]*1.03-1e-10:
+                    self.burst_sequence += 1
+                    self.burst_events.append(dict(sequence=self.burst_sequence, ticker=symbol,
+                        market_at=market, received_at=now, price=price, prior_price=burst[1],
+                        trades=burst[2], shares=burst[3]))
+                    del self.burst_windows[symbol]
         prev = self.previous_close.get(symbol)
         old_high=self.observed_highs.get(symbol)
         ref=self.high_references.get(symbol) or {}
@@ -573,6 +594,7 @@ class LiveTape:
         focus = self.book.focus
         def fetch():
             symbols = set()
+            names = []
             for kind in ('CS', 'ADRC'):
                 rows = self.scanner_loader.provider.pages(
                     'https://api.massive.com/v3/reference/tickers?market=stocks&locale=us&active=true'
@@ -581,10 +603,15 @@ class LiveTape:
                 if not matching:
                     raise ValueError(f'Empty {kind} catalog')
                 symbols.update(matching)
-            return symbols
+                names.extend((r['ticker'],r['name']) for r in rows if r.get('ticker') in matching and r.get('name'))
+            from analysis.market_news import issuer_index
+            return symbols,issuer_index(names)
         while self.enabled():
             try:
-                symbols = await asyncio.to_thread(fetch)
+                symbols,issuers = await asyncio.to_thread(fetch)
+                if self.market_news and self.market_news.issuers != issuers:
+                    self.market_news.issuers = issuers
+                    self.market_news.changed()
                 focus.company_symbols = symbols
                 focus.company_catalog = {'status':'available', 'as_of':time.time(), 'count':len(symbols)}
                 delay = 21600
@@ -606,7 +633,14 @@ class LiveTape:
         while self.enabled():
             ticker=self.selected
             if ticker and time.time()-self.news_context.rows.get(ticker,{}).get('checked_at',0)>=60:
-                try:await asyncio.to_thread(self.news_context.fetch,ticker)
+                try:
+                    result = await asyncio.to_thread(self.news_context.fetch,ticker)
+                    updated = False
+                    for row in result['articles']:
+                        if row['kind']=='press_release' and row['published_at']>=time.time()-86400:
+                            updated |= self.market_news.store('FMP selected releases',
+                                {**row,'ticker':ticker,'provider':'FMP selected releases','initial_load':False})
+                    if updated:self.market_news.changed()
                 except Exception as exc:log.warning('Selected-symbol news unavailable: %s',exc)
             await asyncio.sleep(1)
 
@@ -722,10 +756,11 @@ class LiveTape:
         self.scanner_loader=ReferenceLoader(Providers(key,os.getenv('FMP_API_KEY')),
             cache_dir=os.getenv('WATCHTOWER_SCANNER_REFERENCE_CACHE'))
         from analysis.scanner_news import NewsContext
-        self.news_context=NewsContext(Providers(key,os.getenv('FMP_API_KEY')))
         from analysis.market_news import MarketNews
-        self.market_news = MarketNews(self.news_context.provider)
-        self.market_news_task = asyncio.create_task(self.market_news.run())
+        news_provider = Providers(key,os.getenv('FMP_API_KEY'))
+        self.market_news = MarketNews(news_provider)
+        self.news_context = NewsContext(news_provider,self.market_news.mapped)
+        self.market_news_task = asyncio.create_task(self.market_news.run(self.book))
         self.company_catalog_task = asyncio.create_task(self.refresh_company_catalog())
         self.news_task=asyncio.create_task(self.load_selected_news())
         self.scanner_reference_task=asyncio.create_task(self.load_scanner_references())

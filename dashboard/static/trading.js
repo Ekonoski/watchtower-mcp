@@ -25,7 +25,7 @@ function groupHeadlines(items){
     const prior=groups.get(key);
     if(!prior){groups.set(key,{...item,sources:[item.provider]});continue;}
     const earliest=item.first_seen_at<prior.first_seen_at?item:prior;
-    groups.set(key,{...earliest,sources:[...new Set([...prior.sources,item.provider])],
+    groups.set(key,{...earliest,provider_ticker:prior.provider_ticker||item.provider_ticker,sources:[...new Set([...prior.sources,item.provider])],
       tab_seen_at:Math.min(prior.tab_seen_at,item.tab_seen_at)});
   }
   return [...groups.values()];
@@ -87,11 +87,11 @@ if(typeof document!=='undefined') (()=>{
     try{bellAudio??=new AudioContext();await bellAudio.resume();return bellAudio.state==='running';}
     catch{return false;}
   }
-  function ring(){
+  function ring(firstBurst=false,offset=0){
     if(bellAudio?.state!=='running'||Number(bellVolume.value)===0)return;
-    const tone=$('run-tone').value,start=bellAudio.currentTime;
+    const tone=$('run-tone').value,start=bellAudio.currentTime+offset;
     const level=Number(bellVolume.value)/100,soft=tone==='soft';
-    const notes=tone==='double'?[[0,698],[.19,880]]:[[0,soft?523:784]];
+    const notes=firstBurst?[[0,1047],[.09,1397]]:tone==='double'?[[0,698],[.19,880]]:[[0,soft?523:784]];
     for(const [delay,note] of notes){
       for(const [multiple,weight,tail] of [[1,.55,.42],[2,.21,.26],[soft ? 3 : 2.76,soft ? .04 : .15,.17]]){
         const osc=bellAudio.createOscillator(),gain=bellAudio.createGain(),at=start+delay;
@@ -108,13 +108,44 @@ if(typeof document!=='undefined') (()=>{
   $('preview-bell').onclick=async()=>{if(await prepareAudio())ring();else $('preview-bell').textContent='Audio unavailable · retry';};
   $('run-tone').onchange=()=>{try{localStorage.setItem('wt.run-tone',$('run-tone').value);}catch{}if(bellEnabled)ring();};
   let releaseBell=null;
+  let burstEnabled=false, releaseBurst=null, lastBurstSymbol=null;
+  function keepScannerOpen(){
+    for(const link of document.querySelectorAll('.rail-link:not(.active), .header-tools a[href="/dashboard"]')){
+      if(bellEnabled||burstEnabled)link.target='_blank';else link.removeAttribute('target');
+    }
+  }
+  function setBurst(enabled){
+    burstEnabled=enabled;
+    $('burst-bell').setAttribute('aria-pressed',String(enabled));
+    $('burst-bell').textContent=enabled?'Mute first-burst bell':'Enable first-burst bell';
+    keepScannerOpen();connect();
+    if(enabled)ring(true);
+  }
+  $('burst-bell').onclick=async()=>{
+    if(burstEnabled){releaseBurst?.();releaseBurst=null;setBurst(false);return;}
+    if(!await prepareAudio()){$('burst-bell').textContent='First-burst audio unavailable · retry';return;}
+    if(!navigator.locks){setBurst(true);return;}
+    await navigator.locks.request('watchtower-first-burst-audio',{ifAvailable:true},async lock=>{
+      if(!lock){$('burst-bell').textContent='First-burst bell active in another window';return;}
+      await new Promise(resolve=>{releaseBurst=resolve;setBurst(true);});
+    });
+  };
+  $('burst-latest').onclick=()=>{if(lastBurstSymbol)select(lastBurstSymbol);};
+  function observeBursts(){
+    if(!burstEnabled || frame.preview || frame.state!=='receiving' || !Array.isArray(frame.first_bursts) ||
+       !Number.isFinite(frame.sent_at) || Math.abs(Date.now()/1000-frame.sent_at)>5)return;
+    frame.first_bursts.forEach((hit,index)=>{
+      lastBurstSymbol=hit.ticker;
+      $('burst-latest').hidden=false;
+      $('burst-latest').textContent='Burst · '+hit.ticker+' $'+hit.price+' · '+et(hit.market_at);
+      ring(true,Math.min(index*.13,1));
+    });
+  }
   function setBell(enabled){
     bellEnabled=enabled;previousMovers=null;
     $('run-bell').setAttribute('aria-pressed',String(bellEnabled));
     $('run-bell').textContent=bellEnabled?'Mute run bell':'Enable run bell';
-    for(const link of document.querySelectorAll('.rail-link:not(.active), .header-tools a[href="/dashboard"]')){
-      if(enabled)link.target='_blank';else link.removeAttribute('target');
-    }
+    keepScannerOpen();
     if(feed!=='fresh' && $('dock-position').value==='off')connect();
     if(bellEnabled)ring();
   }
@@ -209,13 +240,13 @@ if(typeof document!=='undefined') (()=>{
     const status=Object.entries(marketNews.sources).map(([name,h])=>{
       if(!h.checked_at)return name+' waiting';
       const age=Math.max(0,Date.now()/1000-h.checked_at);
-      return name+' '+et(h.checked_at)+' ET'+(h.error?' unavailable: '+h.error:age>90?' stale':'')+
+      return name+' '+et(h.checked_at)+' ET'+(h.error?' unavailable: '+h.error:h.on_demand?' · on demand':age>90?' stale':'')+
         (h.capped?' · page limit reached':'')+(h.invalid?' · '+h.invalid+' invalid items':'');
     });
     $('market-news-health').textContent=status.join(' · ')+' · '+Math.min(stories.length,newsLimit)+' of '+stories.length+' headlines (24h)';
     $('market-news-items').innerHTML=stories.slice(0,newsLimit).map(r=>
       '<p><strong>'+esc(r.ticker||'Market')+'</strong> '+(r.url?'<a target="_blank" rel="noopener" href="'+esc(r.url)+'">'+esc(r.headline)+'</a>':esc(r.headline))+
-      '<small style="display:block">Published '+et(r.published_at)+' · Watchtower '+et(r.first_seen_at)+' · This tab '+et(r.tab_seen_at)+' ET · '+esc(r.sources.join(' / '))+(r.initial_load?' · startup catch-up':'')+'</small></p>').join('');
+      '<small style="display:block">Published '+et(r.published_at)+' · Watchtower '+et(r.first_seen_at)+' · This tab '+et(r.tab_seen_at)+' ET · '+esc(r.sources.join(' / '))+(r.provider_ticker?' · Provider tagged '+esc(r.provider_ticker):'')+(r.initial_load?' · startup catch-up':'')+'</small></p>').join('');
     $('news-more').hidden=stories.length<=newsLimit;
   }
   async function refreshMarketNews(){
@@ -262,6 +293,7 @@ if(typeof document!=='undefined') (()=>{
     const params=new URLSearchParams({band:$('price-band').value,view:feed});
     if(feed!=='fresh' && (bellEnabled || $('dock-position').value!=='off'))params.set('movers','1');
     if($('hide-etfs').checked)params.set('hide_etfs','1');
+    if(burstEnabled)params.set('bursts','1');
     if(selection && !discover.popped)params.set('symbol',selection);
     stream=new EventSource('/api/trading/stream?'+params);
     const currentStream=stream;
@@ -284,6 +316,7 @@ if(typeof document!=='undefined') (()=>{
       if(frame.preview||frame.notice){$('preview-banner').hidden=false;$('preview-banner').textContent=frame.preview||frame.notice;}
       renderHealth();renderRows();renderFocus();
       observeBell();
+      observeBursts();
       try{charts?.observe(frame);}catch(err){
         $('chart-status').textContent='Chart update unavailable';
         console.error('Linked chart update failed',err);

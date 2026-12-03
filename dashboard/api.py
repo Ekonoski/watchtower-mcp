@@ -2075,6 +2075,7 @@ def register_routes(mcp) -> None:
         await live_tape.ensure_started()
 
         async def frames():
+            burst_cursor = live_tape.book.burst_sequence
             while not await request.is_disconnected():
                 # Authentication is rechecked during a long-lived connection.
                 if not _is_authed(request):
@@ -2082,6 +2083,16 @@ def register_routes(mcp) -> None:
                     break
                 payload = live_tape.snapshot(symbol or None, ex_etf_band=band if hide_etfs else None)
                 if scoped:
+                    if request.query_params.get('bursts') == '1':
+                        book = live_tape.book
+                        low, high = PRICE_BANDS[band]
+                        if book.burst_sequence != burst_cursor:
+                            payload['first_bursts'] = [hit for hit in book.burst_events
+                                if hit['sequence'] > burst_cursor and low <= hit['price'] <= high
+                                and 0 <= payload['sent_at']-hit['received_at'] <= 3
+                                and abs(payload['sent_at']-hit['market_at']) <= 4
+                                and (not hide_etfs or book.security_type(hit['ticker']) != 'ETF')]
+                            burst_cursor = book.burst_sequence
                     # Send the complete selected view and its qualification evidence.
                     # Recording and older clients still receive the full scanner.
                     group = payload["scanner"][band]

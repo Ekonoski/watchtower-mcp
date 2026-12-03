@@ -1,6 +1,7 @@
+import asyncio
 import unittest
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from unittest.mock import Mock
 
 from analysis.live_tape import TapeBook, ET
@@ -20,6 +21,41 @@ class CoverageTests(unittest.TestCase):
         self.assertFalse(view['scanner']['all']['fresh']['rows'])
         self.assertFalse(view['alerts'])
         self.assertFalse(book.snapshot(now+86400)['scanner']['all']['leaders']['rows'])
+
+    def test_qxl_release_issuer_conflict_and_ambiguous_names(self):
+        from analysis.market_news import issuer_index
+        wire=MarketNews(None)
+        row=dict(ticker='QMCO',headline="Quantum X Labs Aligns with U.S. Government's Push for Quantum-Resistant Cybersecurity",
+                 publisher='GlobeNewsWire',url='https://example.org/3414637',published_at=10,first_seen_at=20)
+        wire.store('FMP stock',row)
+        wire.issuers=issuer_index([('QXL','Quantum X Labs Inc. Common Stock'),('QMCO','Quantum Corporation')])
+        fixed,=wire.reading('QXL')['articles']
+        self.assertEqual((fixed['provider_ticker'],fixed['first_seen_at']),('QMCO',20))
+        self.assertEqual(wire.reading('QMCO')['articles'],[])
+        joint = {**row, 'headline':row['headline']+' with Quantum Corporation (NASDAQ: QMCO)'}
+        self.assertIs(wire.mapped(joint),joint)
+        wire.issuers=issuer_index([('QXL','Quantum X Labs Inc.'),('OTHER','Quantum X Labs Ltd.')])
+        self.assertEqual(wire.reading('QMCO')['articles'],[row])
+
+    def test_burst_polls_release_without_ticker_selection_and_stops_on_match(self):
+        wire = MarketNews(None)
+        book = TapeBook()
+        book.burst_events.append({'ticker':'QXL','market_at':1000})
+        release = dict(ticker='QXL',headline='Quantum X Labs Announces Update',publisher='GlobeNewswire',
+                       url='https://example.org/story',published_at=1000,first_seen_at=1005)
+        now = [1005]
+        async def advance(_):
+            now[0] += 35
+            if now[0] > 1080:
+                raise asyncio.CancelledError
+        with patch('analysis.market_news.time.time',side_effect=lambda:now[0]), \
+             patch('analysis.market_news.asyncio.sleep',side_effect=advance), \
+             patch('analysis.market_news.asyncio.to_thread',new_callable=AsyncMock,
+                   side_effect=[([],0),([release],0)]) as fetch:
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(wire.watch_bursts(book))
+        self.assertEqual(fetch.call_count,2)
+        self.assertEqual(wire.reading('QXL')['articles'],[release])
 
     def test_story_with_multiple_providers_and_unselected_ticker(self):
         wire = MarketNews(None)
