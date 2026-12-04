@@ -29,7 +29,8 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(len(wire.reading('V')['articles']),1)
         for changed in [dict(release_symbols=['AAA']), dict(release_symbols=[]),
                         dict(headline='Analysts say Everli and Visa announce a partnership')]:
-            self.assertNotIn('EVRL',wire.attributed_symbols({**row,**changed}))
+            unrelated = {**row,'url':'https://www.globenewswire.com/another-story',**changed}
+            self.assertNotIn('EVRL',wire.attributed_symbols(unrelated))
         wire.issuers = issuer_index(names+[('OTHER','Everli Financial Services Inc.')])
         self.assertEqual(wire.reading('EVRL')['articles'],[])
         self.assertEqual(len(wire.reading('V')['articles']),1)
