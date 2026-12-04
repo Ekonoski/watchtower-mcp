@@ -5,11 +5,13 @@ import re
 import time
 from uuid import uuid4
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urlsplit
 
 import requests
 
+from analysis.scanner_reference_data import ET as EASTERN
 from analysis.scanner_news import article, EXCHANGE_SYMBOL, is_wire_url
 
 TECH_FEED = "https://rss.investorbrandnetwork.com/tmw/feed/"
@@ -20,6 +22,8 @@ RSS_FEEDS = {"TechMediaWire": TECH_FEED,
 SOURCES = (*RSS_FEEDS, "FMP stock", "FMP releases")
 BURST_SOURCE = "FMP burst releases"
 BURST_FEEDS = {BURST_SOURCE: ('press-releases','press_release'), 'FMP burst stock': ('stock','article')}
+SCANNER_FEEDS = {"FMP scanner stock": ("stock", "article"),
+                 "FMP scanner releases": ("press-releases", "press_release")}
 ISSUER_ACTION = re.compile(r'\s+(?:aligns|announces|reports|launches|introduces|completes|appoints|achieves|files|signs|unveils|demonstrates)\b',re.I)
 JOINT_ANNOUNCEMENT = re.compile(
     r'^([a-z][a-z0-9.-]*(?: [a-z0-9.-]+){0,5}) (?:and|&) '
@@ -196,15 +200,17 @@ class MarketNews:
                 self.changed()
             await asyncio.sleep(delay)
 
-    async def run(self,book=None):
+    async def run(self,book=None,scanner_candidates=None):
         workers = [self.poll(source) for source in SOURCES]
         if book is not None and self.provider.fmp_key:
             workers.append(self.watch_bursts(book))
+            if scanner_candidates is not None:
+                workers.extend(self.watch_scanner(source, scanner_candidates) for source in SCANNER_FEEDS)
         await asyncio.gather(*workers)
 
     def reading(self, ticker=None, *, known_articles=None):
         status = {"revision": self.revision, "sources": {s:self.health.get(s, {}) for s in SOURCES}}
-        for source in BURST_FEEDS:
+        for source in (*BURST_FEEDS, *SCANNER_FEEDS):
             if source in self.health:
                 status["sources"][source] = {**self.health[source], 'on_demand':True}
         if ticker is None:
@@ -223,6 +229,83 @@ class MarketNews:
                     rows.append(item)
         rows.sort(key=lambda r:r["published_at"], reverse=True)
         return {**status, "articles": rows}
+
+    def fetch_scanner_news(self, source, tickers, started):
+        route, kind = SCANNER_FEEDS[source]
+        params = urlencode(dict(symbols=','.join(tickers), limit=250, **{
+            'from': datetime.fromtimestamp(started-86400, EASTERN).date().isoformat(),
+            'to': datetime.fromtimestamp(started, EASTERN).date().isoformat()}))
+        raw = self.provider.get(f'https://financialmodelingprep.com/stable/news/{route}?{params}', 'fmp')
+        if not isinstance(raw, list):
+            raise ValueError('Invalid scanner ticker news response')
+        received = time.time()
+        rows = []
+        invalid = 0
+        for item in raw:
+            ticker = item.get('symbol') if isinstance(item, dict) else None
+            if ticker not in tickers:
+                invalid += 1
+                continue
+            try:
+                row = article(item, source, kind, ticker, received)
+            except (ValueError, TypeError, AttributeError, KeyError):
+                invalid += 1
+                continue
+            if row and received-86400 <= row['published_at'] <= received:
+                rows.append({**row, 'ticker': ticker, 'query_started_at': started, 'initial_load': False})
+        return rows, invalid, len(raw) >= 250
+
+    async def watch_scanner(self, source, candidates):
+        checked = {}
+        version = None
+        latest = {}
+        single = set()
+        while True:
+            now = time.time()
+            priorities = candidates(now)
+            if version != self.article_version:
+                latest = {}
+                for row in self.items.values():
+                    for ticker in self.attributed_symbols(row):
+                        latest[ticker] = max(latest.get(ticker, 0), row['published_at'])
+                version = self.article_version
+            checked = {t: value for t, value in checked.items() if now-value[0] < 90}
+            single.intersection_update(priorities)
+            due = []
+            for ticker, priority in priorities.items():
+                published = latest.get(ticker)
+                if published is not None and 0 <= now-published <= 86400:
+                    continue
+                last, old_priority = checked.get(ticker, (0, 3))
+                if priority < old_priority or now-last >= (60 if priority == 2 else 30):
+                    due.append((priority, last, ticker))
+            delay = 1
+            if due:
+                due.sort()
+                tickers = [t for _, _, t in due[:12]]
+                if tickers[0] in single:
+                    tickers = tickers[:1]
+                else:
+                    tickers = [t for t in tickers if t not in single]
+                for ticker in tickers:
+                    checked[ticker] = (now, priorities[ticker])
+                try:
+                    rows, invalid, capped = await asyncio.to_thread(self.fetch_scanner_news, source, tickers, now)
+                    changed = False
+                    for row in rows:
+                        changed |= self.store(source, row)
+                    if changed:
+                        self.changed()
+                    if capped and len(tickers) > 1:
+                        single.update(tickers)
+                    else:
+                        single.difference_update(tickers)
+                    self.health[source] = dict(checked_at=time.time(), tickers=tickers, invalid=invalid, capped=capped)
+                    delay = 3
+                except Exception as exc:
+                    self.health[source] = dict(checked_at=time.time(), tickers=tickers, error=str(exc))
+                    delay = 30
+            await asyncio.sleep(delay)
 
     def fetch_burst(self,ticker,source):
         path,kind = BURST_FEEDS[source]
