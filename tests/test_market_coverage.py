@@ -4,7 +4,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock, patch
 from unittest.mock import Mock
 
-from analysis.live_tape import TapeBook, ET
+from analysis.live_tape import LiveTape, TapeBook, ET
 from analysis.market_news import MarketNews
 
 
@@ -62,6 +62,61 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(set(wire.attributed_symbols(joint)),{'QMCO','QXL'})
         wire.issuers=issuer_index([('QXL','Quantum X Labs Inc.'),('OTHER','Quantum X Labs Ltd.')])
         self.assertEqual(wire.reading('QMCO')['articles'],[{**row,'ticker_basis':'Provider ticker only'}])
+
+    def test_news_checks_before_rank_and_keeps_short_runs(self):
+        live = LiveTape()
+        now = datetime(2026, 12, 4, 8, tzinfo=ET).timestamp()
+        for seconds, price in [(0, 2), (60, 2.04), (61, 2.08), (62, 2)]:
+            t = now + seconds
+            live.book.ingest(dict(ev='T', sym='OFAL', p=price, s=300, q=seconds+1, t=t*1000), t)
+            if seconds == 60:
+                self.assertEqual(live.news_candidates(t), {'OFAL': 2})
+                self.assertEqual(live.book.focus.recent_movers('one_to_twenty', t), [])
+        self.assertEqual(live.news_candidates(t), {'OFAL': 0})
+        leaders = [{'ticker': f'L{i}'} for i in range(11)]
+        live.scanner_frame_at = t
+        live.scanner_frame = {'one_to_twenty': {'leaders': {'rows': leaders}}}
+        candidates = live.news_candidates(t)
+        self.assertEqual((candidates['L9'], candidates['OFAL']), (1, 0))
+        self.assertNotIn('L10', candidates)
+        self.assertFalse(live.news_candidates(t+301))
+
+    def test_first_print_after_gap_warms_news_before_burst(self):
+        live = LiveTape()
+        now = datetime(2026, 12, 4, 8, tzinfo=ET).timestamp()
+        for seconds, price in [(0, 2), (180, 2.04)]:
+            t = now + seconds
+            live.book.ingest(dict(ev='T', sym='WAKE', p=price, s=100, q=seconds+1, t=t*1000), t)
+        self.assertIsNone(live.book.rows['WAKE']['move_1m'])
+        self.assertFalse(live.book.burst_events)
+        self.assertEqual(live.news_candidates(t), {'WAKE': 2})
+
+    def test_blank_badge_retries_on_run_and_stops_after_fmp_match(self):
+        wire = MarketNews(Mock())
+        source = 'FMP scanner stock'
+        start = datetime(2026, 12, 4, 8, 5, tzinfo=ET).timestamp()
+        now = [start]
+        seen=[]
+        raw = dict(symbol='OFAL', publishedDate='2026-12-04 08:00:00',
+                   title='OFA Group Regains Compliance with Nasdaq Minimum Bid Price Requirement',
+                   url='https://www.globenewswire.com/news-release/2026/12/04/3415493/0/en/ofa.html')
+        wire.provider.get.side_effect = [[], [raw, dict(raw, symbol='WRONG')]]
+        def candidates(t):
+            return {'OFAL': 2 if t==start else 0}
+        async def advance(_):
+            seen.append(len(wire.reading('OFAL')['articles']))
+            now[0] += 3
+            if len(seen)==3: raise asyncio.CancelledError
+        with patch('analysis.market_news.time.time', side_effect=lambda:now[0]), \
+             patch('analysis.market_news.asyncio.sleep', side_effect=advance):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(wire.watch_scanner(source, candidates))
+        self.assertEqual(seen, [0, 1, 1])
+        self.assertEqual(wire.provider.get.call_count, 2)
+        row, = wire.reading('OFAL')['articles']
+        self.assertEqual(row['query_started_at'], start+3)
+        self.assertEqual(wire.health[source]['invalid'], 1)
+        self.assertFalse(wire.reading('WRONG')['articles'])
 
     def test_burst_polls_release_without_ticker_selection_and_stops_on_match(self):
         wire = MarketNews(None)

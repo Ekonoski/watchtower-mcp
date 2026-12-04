@@ -96,6 +96,7 @@ class TapeBook:
         self.trade_sequence = {}
         self.burst_windows = {}
         self.burst_events = deque(maxlen=128)
+        self.news_warming = {}
         self.burst_sequence = 0
         self.filtered_conditions = 0
         self.volume_state = {}
@@ -184,6 +185,7 @@ class TapeBook:
         self.trade_sequence.clear()
         self.burst_windows.clear()
         self.burst_events.clear()
+        self.news_warming.clear()
         self.focus.reset(new_session)
         self.aggregate_windows.reset()
         self.observed_highs.clear()
@@ -344,6 +346,10 @@ class TapeBook:
              'hod_coverage':'unverified: observed trades and any dated provider daily high; not a qualified HOD alert'}
         self.rows[symbol]=row
         self.focus.observe(row, now)
+        # News lookup only. The Moving now threshold and alerts stay independent.
+        waking = burst is not None and market-burst[0] <= 10 and price >= burst[1]*1.01
+        if 1 <= price <= 20 and (waking or (row["move_1m"] or 0) >= 1) and 0 <= now-market <= 15:
+            self.news_warming[symbol] = market
         for seconds,field,threshold in ((300,'move_5m',5),(600,'move_10m',10)):
             change=row[field]
             if change is None:
@@ -666,6 +672,26 @@ class LiveTape:
             self.float_catalog_status={'status':'unavailable','reason':str(exc)}
             log.warning('Float catalog load failed: %s',exc)
 
+    def news_candidates(self, now):
+        band = 'one_to_twenty'
+        self.book.news_warming = {ticker: stamp for ticker, stamp in self.book.news_warming.items()
+                                  if 0 <= now-stamp <= 60}
+        # Lower numbers get priority. A short-lived run survives between browser frames.
+        priorities = dict.fromkeys(self.book.news_warming, 2)
+        filtered_at, filtered = self.ex_etf_frames.get(band, (0, None))
+        for stamp, frame in ((self.scanner_frame_at, self.scanner_frame), (filtered_at, filtered)):
+            if frame and 0 <= now-stamp < 15:
+                group = frame.get(band, {})
+                for family in ('leaders', 'companies'):
+                    for row in group.get(family, {}).get('rows', [])[:10]:
+                        priorities[row['ticker']] = 1
+        for hit in self.book.focus.recent_movers(band, now):
+            priorities[hit['ticker']] = 0
+        for hit in self.book.burst_events:
+            if 0 <= now-hit['market_at'] <= 300:
+                priorities[hit['ticker']] = 0
+        return priorities
+
     def displayed_reference_names(self,now):
         group=(self.scanner_frame or {}).get('one_to_twenty',{}) if 0<=now-self.scanner_frame_at<15 else {}
         leaders=group.get('leaders',{}).get('rows',[])
@@ -762,7 +788,7 @@ class LiveTape:
         news_provider = Providers(key,os.getenv('FMP_API_KEY'))
         self.market_news = MarketNews(news_provider)
         self.news_context = NewsContext(news_provider,self.market_news.attributed_symbols)
-        self.market_news_task = asyncio.create_task(self.market_news.run(self.book))
+        self.market_news_task = asyncio.create_task(self.market_news.run(self.book, self.news_candidates))
         self.company_catalog_task = asyncio.create_task(self.refresh_company_catalog())
         self.news_task=asyncio.create_task(self.load_selected_news())
         self.scanner_reference_task=asyncio.create_task(self.load_scanner_references())
