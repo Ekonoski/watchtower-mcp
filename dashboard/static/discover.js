@@ -113,6 +113,8 @@ const Discover = (() => {
     let columns=Array.isArray(prefs.columns)?Object.keys(fields).filter(k=>prefs.columns.includes(k)):defaults.slice();
     $('hide-etfs').checked=popped&&params.has('hide_etfs')?params.get('hide_etfs')==='1':prefs.hideEtfs===true;
     const header=$('movers').tHead.rows[0];
+    const initialView=(popped && params.get('view'))||prefs.view;
+    let movingNow=initialView==='fresh';
     let sort=prefs.sort||null;
     $('dock-position').value=['above','below'].includes(prefs.dock)?prefs.dock:'off';
     let moveTitle='1 MIN';
@@ -128,10 +130,11 @@ const Discover = (() => {
           box.type='checkbox';box.value=key;item.append(box,' '+label);options.append(item);
         }
         box.checked=columns.includes(key);
+        box.parentElement.hidden=movingNow && key==='news';
       }
       header.replaceChildren();
       const labels={symbol:'SYMBOL',price:'PRICE',move:moveTitle,...fields};
-      const keys=['symbol','price','move',...columns];
+      const keys=movingNow?['symbol','news','price','move',...columns.filter(key=>key!=='news')]:['symbol','price','move',...columns];
       if(sort&&!keys.includes(sort.key)){sort=null;prefs.sort=null;save();}
       for(const key of keys){
         const th=document.createElement('th'),button=document.createElement('button');
@@ -258,6 +261,7 @@ const Discover = (() => {
       }finally{inFlight=false;}
     }
     function rememberFilters(view,band,direction){
+      if(movingNow!==(view==='fresh')){movingNow=view==='fresh';applyColumns();}
       const hideEtfs=$('hide-etfs').checked;
       Object.assign(prefs,{view,band,direction,hideEtfs,dock:$('dock-position').value});save();
       if(popped){
@@ -269,7 +273,7 @@ const Discover = (() => {
     }
     return {popped,send,loadShort,rememberFilters,shortFor:s=>shortCache.get(s)?.value,get columns(){return columns;},get sort(){return sort;},
       setMoveTitle(label){if(moveTitle!==label){moveTitle=label;syncSort();}},
-      initialView:(popped && params.get('view'))||prefs.view,initialBand:(popped && params.get('band'))||prefs.band,
+      initialView,initialBand:(popped && params.get('band'))||prefs.band,
       initialDirection:prefs.direction};
   }
   return {create,metric,metricValue,newsAge,sortRows,bindSort};

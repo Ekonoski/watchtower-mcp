@@ -383,7 +383,7 @@ if(typeof document!=='undefined') (()=>{
     return ()=>sort;
   }
   const recentSort=sortablePanel('recent-body',['symbol','market_at','news'],renderRows);
-  const dockSort=sortablePanel('dock-body',['symbol','price','move_1m','market_at'],renderDock);
+  const dockSort=sortablePanel('dock-body',['symbol','news','price','move_1m','market_at'],renderDock);
   const daySort=sortablePanel('day-body',['symbol','volume','price','age','first_at','observed_at','signal_price'],refreshDayLog);
   let recentSequence=0;
   function renderRecent(group,query,direction){
@@ -423,7 +423,7 @@ if(typeof document!=='undefined') (()=>{
     const signal=tr.cells[1],news=tr.cells[2];
     const signalHtml=price(hit.price)+' · '+pct(hit.move_1m)+'<small>'+et(hit.market_at)+' ET</small>';
     if(signal.rendered!==signalHtml){signal.innerHTML=signalHtml;signal.rendered=signalHtml;}
-    const story=!frame.preview && newsByTicker.get(hit.ticker)?.find(s=>s.published_at<=now && now-s.published_at<=86400);
+    const story=latestStory(hit.ticker,now);
     tr.sortValues={symbol:hit.ticker,market_at:hit.market_at,news:story?.published_at};
     const label=story?.headline || (frame.preview?'Recorded news unavailable':!marketNews || newsRefreshFailed?'News unavailable':'No matched headline');
     const href=story?.url && /^https?:\/\//i.test(story.url)?story.url:'';
@@ -449,6 +449,18 @@ if(typeof document!=='undefined') (()=>{
     dockPosition.value=e.clientY<rect.top+rect.height/2?'above':'below';
     dockPosition.onchange();
   };
+  function latestStory(ticker,now){
+    return frame?.preview?null:newsByTicker.get(ticker)?.find(s=>s.published_at<=now && now-s.published_at<=86400);
+  }
+  function newsCell(story,now){
+    const [value,stamp,headline,band]=Discover.metric('news',{},null,story,now);
+    if(!band)return {html:'—',className:'missing',title:frame?.preview?'Recorded news unavailable':
+      !marketNews||newsRefreshFailed?'News feed unavailable':headline};
+    const badge='<span class="news-age '+band+'">'+esc(value)+'</span>';
+    const link=/^https?:\/\//i.test(story.url)?'<a href="'+esc(story.url)+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc(headline)+'">'+badge+'</a>':badge;
+    const basis=story.ticker_basis?[story.ticker_basis,story.provider_ticker?'provider tagged '+story.provider_ticker:''].filter(Boolean).join(' · '):'';
+    return {html:link+'<small>'+esc(stamp)+'</small>',className:'',title:['Latest headline',headline,basis].filter(Boolean).join(' · ')};
+  }
   function renderDock(){
     dock.hidden=dockPosition.value==='off'||feed==='fresh';
     primaryList.classList.toggle('stacked-list',!dock.hidden);
@@ -457,7 +469,9 @@ if(typeof document!=='undefined') (()=>{
       if(primaryList.previousElementSibling!==dock)primaryList.before(dock);
     }else if(primaryList.nextElementSibling!==dock)primaryList.after(dock);
     const view=frame?.scanner?.[$('price-band').value]?.fresh;
-    const rows=Discover.sortRows((view?.rows||[]).filter(visibleInstrument),dockSort(),(r,key)=>key==='symbol'?r.ticker:r[key]);
+    const now=effectiveNow();
+    const rows=Discover.sortRows((view?.rows||[]).filter(visibleInstrument),dockSort(),(r,key)=>
+      key==='symbol'?r.ticker:key==='news'?latestStory(r.ticker,now)?.published_at:r[key]);
     const stale=connectionLost||(!frame?.preview && (frame?.state!=='receiving'||Date.now()/1000-frame?.sent_at>3));
     $('dock-status').textContent=!view?'Waiting for feed':stale?'Feed interrupted':frame.preview?'Replay':
       rows.length?rows.length+' moving'+(view.omitted?' · '+view.omitted+' omitted':''):'No qualifying movers';
@@ -468,11 +482,15 @@ if(typeof document!=='undefined') (()=>{
       if(!tr){
         tr=document.createElement('tr');tr.dataset.symbol=r.ticker;
         const btn=document.createElement('button');btn.className='quiet';btn.textContent=r.ticker;
-        tr.insertCell().append(btn);tr.insertCell();tr.insertCell();tr.insertCell();
+        tr.insertCell().append(btn);tr.insertCell();tr.insertCell();tr.insertCell();tr.insertCell();
       }
       existing.delete(r.ticker);
+      const news=tr.cells[1],badge=newsCell(latestStory(r.ticker,now),now);
+      if(news.rendered!==badge.html){news.innerHTML=badge.html;news.rendered=badge.html;}
+      if(news.title!==badge.title)news.title=badge.title;
+      if(news.className!==badge.className)news.className=badge.className;
       [price(r.price),pct(r.move_1m),et(r.market_at)].forEach((value,j)=>{
-        if(tr.cells[j+1].textContent!==value)tr.cells[j+1].textContent=value;
+        if(tr.cells[j+2].textContent!==value)tr.cells[j+2].textContent=value;
       });
       if(body.rows[i]!==tr)body.insertBefore(tr,body.rows[i]||null);
     });
@@ -494,7 +512,7 @@ if(typeof document!=='undefined') (()=>{
       (direction==='all'||(direction==='up'?r[field]>0:r[field]<0)));
     const now=effectiveNow();
     const hasLivePrice=r=>dayRank&&n(r.tape_at)&&n(r.tape_price);
-    const storyFor=r=>frame.preview?null:newsByTicker.get(r.ticker)?.find(s=>s.published_at<=now);
+    const storyFor=r=>latestStory(r.ticker,now);
     const contextFor=r=>feed==='alerts'?{...r,...r.reference_context}:r;
     const shortFor=r=>frame.preview||feed==='alerts'?null:discover.shortFor(r.ticker);
     rows=Discover.sortRows(rows,discover.sort,(r,key)=>{
@@ -551,22 +569,23 @@ if(typeof document!=='undefined') (()=>{
         feed==='volume'?number(r.volume_5m?.volume):pct(r[field])
       ];
       const classes=['','',color(r[field])],titles=['','',''];
+      if(feed==='fresh'){
+        const badge=newsCell(storyFor(r),now);
+        cells.splice(1,0,badge.html);classes.splice(1,0,badge.className);titles.splice(1,0,badge.title);
+      }
       for(const col of discover.columns){
-        if(col==='age'){
+        if(col==='news'){
+          if(feed==='fresh')continue;
+          const badge=newsCell(storyFor(r),now);
+          cells.push(badge.html);classes.push(badge.className);titles.push(badge.title);
+        }else if(col==='age'){
           cells.push(age===null?'—':age.toFixed(1)+'s'+(stale?'<small>Stale</small>':''));
           classes.push(stale?'amber':'');titles.push(n(priceStamp)?et(priceStamp)+' ET':'Price timestamp unavailable');
         }else{
-          const story=col==='news'?storyFor(r):null;
-          const [value,stamp,title,newsBand]=Discover.metric(col,contextFor(r),shortFor(r),story,now);
-          let display=esc(value);
-          if(newsBand){
-            const inside='<span class="news-age '+newsBand+'">'+display+'</span>';
-            display=/^https?:\/\//i.test(story?.url)?'<a href="'+esc(story.url)+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc(story.headline)+'">'+inside+'</a>':inside;
-          }
-          cells.push(display+(stamp?'<small>'+esc(stamp)+'</small>':''));
+          const [value,stamp,title]=Discover.metric(col,contextFor(r),shortFor(r),null,now);
+          cells.push(esc(value)+(stamp?'<small>'+esc(stamp)+'</small>':''));
           classes.push(value==='—'?'missing':'');
-          const basis=story?.ticker_basis?[story.ticker_basis,story.provider_ticker?'provider tagged '+story.provider_ticker:''].filter(Boolean).join(' · '):'';
-          titles.push(col==='news'?(newsBand?['Latest headline',title,basis].filter(Boolean).join(' · '):frame.preview?'Recorded news unavailable':!marketNews||newsRefreshFailed?'News feed unavailable':title):title||'');
+          titles.push(title||'');
         }
       }
       cells.forEach((html,i)=>{
@@ -674,7 +693,7 @@ if(typeof document!=='undefined') (()=>{
     if(!frame?.preview)connect();
     renderRows();
   }
-  $('dock-body').onclick=$('recent-body').onclick=$('mover-body').onclick=e=>{const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
+  $('dock-body').onclick=$('recent-body').onclick=$('mover-body').onclick=e=>{if(e.target.closest('a'))return;const button=e.target.closest('[data-symbol]');if(button)select(button.dataset.symbol);};
   dockPosition.onchange=()=>{
     discover.rememberFilters(feed,$('price-band').value,$('move-filter').value);
     const needsMovers=feed!=='fresh' && (bellEnabled || dockPosition.value!=='off');

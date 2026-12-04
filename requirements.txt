@@ -12,6 +12,7 @@ numpy
 psycopg2-binary
 yfinance
 requests
+beautifulsoup4>=4.12,<5
 openai
 
 # Polygon (Massive) for live bars, vol surge, RS, SPY regime, options snapshots in bearish sleeve
