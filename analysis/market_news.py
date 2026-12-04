@@ -21,22 +21,43 @@ SOURCES = (*RSS_FEEDS, "FMP stock", "FMP releases")
 BURST_SOURCE = "FMP burst releases"
 BURST_FEEDS = {BURST_SOURCE: ('press-releases','press_release'), 'FMP burst stock': ('stock','article')}
 ISSUER_ACTION = re.compile(r'\s+(?:aligns|announces|reports|launches|introduces|completes|appoints|achieves|files|signs|unveils|demonstrates)\b',re.I)
+JOINT_ANNOUNCEMENT = re.compile(
+    r'^([a-z][a-z0-9.-]*(?: [a-z0-9.-]+){0,5}) (?:and|&) '
+    r'([a-z][a-z0-9.-]*(?: [a-z0-9.-]+){0,5}?) (?:jointly )?'
+    r'(?:announce|sign|launch|introduce|unveil|partner)\b', re.I)
 
 
-def issuer_key(name):
+def issuer_words(name):
     name = re.sub(r'\s+(?:(?:class [ab] )?common stock|ordinary shares).*$', '', name, flags=re.I)
     words = re.findall(r'[a-z0-9]+', name.lower())
     while words and words[-1] in {'inc','incorporated','corp','corporation','limited','ltd','plc'}:
         words.pop()
+    return words
+
+
+def issuer_key(name):
+    words = issuer_words(name)
     return ' '.join(words) if len(words)>=2 else ''
 
 
 def issuer_index(names):
     result = {}
+    first_words = {}
+    short_names = set()
     for symbol,name in names:
-        key = issuer_key(name)
-        if key:
+        words = issuer_words(name)
+        if not words:
+            continue
+        if len(words) >= 2:
+            key = ' '.join(words)
             result[key] = symbol if result.get(key,symbol)==symbol else None
+        first = words[0]
+        first_words[first] = symbol if first_words.get(first,symbol)==symbol else None
+        if len(first) >= 3 and all(w in {'global','holdings','holding','group'} for w in words[1:]):
+            short_names.add(first)
+    # Single-word names are used only for joint announcements. Reject a short
+    # name shared with any other listing, even if that listing has a longer name.
+    result.update({name:first_words[name] for name in short_names})
     return result
 
 
@@ -75,6 +96,11 @@ class MarketNews:
         if (str(row.get('publisher','')).lower().replace(' ','') == 'globenewswire' or
                 is_wire_url(url)):
             symbols.update(dict.fromkeys(EXCHANGE_SYMBOL.findall(row['headline'])))
+            joint = JOINT_ANNOUNCEMENT.match(row['headline']) if symbols else None
+            if joint:
+                partners = [self.issuers.get(' '.join(issuer_words(name))) for name in joint.groups()]
+                if all(partners) and any(partner in symbols for partner in partners):
+                    symbols.update(dict.fromkeys(partners))
             subject = ISSUER_ACTION.split(row['headline'], maxsplit=1)
             issuer = self.issuers.get(issuer_key(subject[0])) if len(subject)==2 else None
             if issuer:

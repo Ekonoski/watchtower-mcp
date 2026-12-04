@@ -9,6 +9,32 @@ from analysis.market_news import MarketNews
 
 
 class CoverageTests(unittest.TestCase):
+    def test_joint_everli_release_with_visa_only_excerpt(self):
+        from analysis.market_news import issuer_index
+        from analysis.scanner_news import article
+        names = [('EVRL','Everli Global Holdings Inc. Class A Common Stock'), ('V','VISA Inc.')]
+        wire = MarketNews(None)
+        wire.issuers = issuer_index(names)
+        raw = dict(title='Everli and Visa announce exclusive partnership to power every order, as Visa showcases Everli as its model for marketplace payments',
+                   symbol='V', publishedDate='2026-12-03 07:30:00',
+                   url='https://www.globenewswire.com/news-release/2026/12/03/3414625/0/en/everli-and-visa.html',
+                   text='Everli and Visa (NYSE: V) enter an exclusive partnership: all Everli shopper cards are now Visa commercial cards, and Visa features Everli in a case study.')
+        received = datetime(2026,12,4,6,49,tzinfo=ET).timestamp()
+        story = article(raw,'FMP stock','article','V',received)
+        row = {**story,'ticker':'V'}
+        wire.store('FMP stock',row)
+        fixed, = wire.reading('EVRL')['articles']
+        self.assertEqual(fixed['provider_ticker'],'V')
+        self.assertEqual(received-fixed['published_at'], 23*3600+19*60)
+        self.assertEqual(len(wire.reading('V')['articles']),1)
+        for changed in [dict(release_symbols=['AAA']), dict(release_symbols=[]),
+                        dict(headline='Analysts say Everli and Visa announce a partnership')]:
+            unrelated = {**row,'url':'https://www.globenewswire.com/another-story',**changed}
+            self.assertNotIn('EVRL',wire.attributed_symbols(unrelated))
+        wire.issuers = issuer_index(names+[('OTHER','Everli Financial Services Inc.')])
+        self.assertEqual(wire.reading('EVRL')['articles'],[])
+        self.assertEqual(len(wire.reading('V')['articles']),1)
+
     def test_aggregate_only_gainer_is_visible_without_momentum_signal(self):
         book = TapeBook()
         now = datetime(2026, 11, 30, 10, tzinfo=ET).timestamp()
