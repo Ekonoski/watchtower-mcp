@@ -26,6 +26,7 @@
 #column-options{display:grid;grid-template-columns:1fr 1fr;gap:9px 6px;margin:0 0 12px}
 #column-options label{font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer}
 #column-options input{accent-color:var(--accent)}
+#column-options label[hidden]{display:none}
 #window-status,.scanner-exports{padding:7px 16px;font-size:11px;color:var(--muted)}
 .scanner-exports .panel-foot{padding-left:0;padding-right:0}
 #movers{width:max-content;min-width:100%;border-spacing:0}
