@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 
+from analysis.access_newswire import AccessNewswire, SOURCE as ACCESS
 from analysis.scanner_reference_data import ET as EASTERN
 from analysis.scanner_news import article, EXCHANGE_SYMBOL, is_wire_url
 
@@ -19,7 +20,7 @@ RSS_FEEDS = {"TechMediaWire": TECH_FEED,
              "GlobeNewswire": "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies",
              "PR Newswire": "https://www.prnewswire.com/rss/news-releases-list.rss",
              "TMX Newsfile": "https://feeds.newsfilecorp.com/global/Last25Stories"}
-SOURCES = (*RSS_FEEDS, "FMP stock", "FMP releases")
+SOURCES = (*RSS_FEEDS, ACCESS, "FMP stock", "FMP releases")
 BURST_SOURCE = "FMP burst releases"
 BURST_FEEDS = {BURST_SOURCE: ('press-releases','press_release'), 'FMP burst stock': ('stock','article')}
 SCANNER_FEEDS = {"FMP scanner stock": ("stock", "article"),
@@ -91,6 +92,7 @@ class MarketNews:
         self.article_version = uuid4().hex
         self.issuers = {}
         self.release_symbols = {}
+        self.access_reader = AccessNewswire()
 
     def attributed_symbols(self, row, *, allow_provider=True):
         ticker = row['ticker']
@@ -141,6 +143,8 @@ class MarketNews:
         self.article_version = uuid4().hex
 
     def fetch(self, source, since):
+        if source == ACCESS:
+            return self.access_reader.fetch()
         rows = []
         if source in RSS_FEEDS:
             pages = [list(publisher_items(source))]
@@ -175,7 +179,7 @@ class MarketNews:
     async def poll(self, source):
         while True:
             now = time.time()
-            delay = 15 if source in RSS_FEEDS else 30
+            delay = 15 if source == ACCESS or source in RSS_FEEDS else 30
             since = max(now-86400, self.last_success.get(source, 0)-900)
             added = False
             try:
