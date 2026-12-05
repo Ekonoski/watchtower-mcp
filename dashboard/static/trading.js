@@ -36,7 +36,24 @@ function groupHeadlines(items){
 function qualifyingUptick(prior,row){
   return !prior || (row.market_at>prior.market_at && row.price>prior.price);
 }
-if(typeof module!=='undefined') module.exports={paperGeometry,frameTiming,groupHeadlines,qualifyingUptick};
+function tickerNewsState(ticker, news, failed, now) {
+  if(failed || news?.scanner_checks_enabled===false)
+    return {state:'unavailable',label:'Feed unavailable',detail:failed?'News index refresh failed':'Targeted FMP feeds unavailable'};
+  const routes=['FMP scanner stock','FMP scanner releases'];
+  const checks=routes.map(route=>{
+    const check=news?.scanner_checks?.[route]?.[ticker];
+    return check && now-check.at<90 ? check : null;
+  });
+  const details=routes.map((route,i)=>route+' · '+(checks[i]?.state||'awaiting check')).join(' / ');
+  if(checks.some(c=>c?.state==='failed'||c?.state==='incomplete'))
+    return {state:'unavailable',label:'Feed incomplete',detail:details};
+  if(checks.every(c=>c?.state==='checked'))
+    return {state:'checked',label:'No FMP match',detail:details};
+  if(checks.some(c=>c?.state==='checking'))
+    return {state:'checking',label:'Checking news',detail:details};
+  return {state:'waiting',label:'Awaiting check',detail:details};
+}
+if(typeof module!=='undefined') module.exports={paperGeometry,frameTiming,groupHeadlines,qualifyingUptick,tickerNewsState};
 if(typeof document!=='undefined') (()=>{
   'use strict';
   const $=id=>document.getElementById(id),n=v=>v!==null&&v!==undefined&&Number.isFinite(Number(v));
@@ -75,6 +92,44 @@ if(typeof document!=='undefined') (()=>{
     return g;
   }
   const discover=Discover.create({select,repaint:renderRows});
+  const bellLogKey='wt.bell-evidence.v1';
+  let bellLog={events:[],omitted:0}, saveBellTimer;
+  try{const prior=JSON.parse(sessionStorage.getItem(bellLogKey));
+    if(Array.isArray(prior?.events))bellLog=prior;}catch{}
+  function saveBellLog(){
+    clearTimeout(saveBellTimer);saveBellTimer=null;
+    try{sessionStorage.setItem(bellLogKey,JSON.stringify(bellLog));}catch{bellLog.storage_unavailable=true;}
+  }
+  window.addEventListener('pagehide',saveBellLog);
+  function exposed(element){
+    if(!element||document.hidden)return false;
+    const box=element.getBoundingClientRect();
+    if(box.width<=0||box.height<=0)return false;
+    return element.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+  }
+  function bellRow(ticker,bodyId){
+    const body=$(bodyId);
+    for(const row of body.rows){
+      const button=row.cells[0]?.querySelector('button');
+      if(button?.textContent!==ticker)continue;
+      const cell=row.querySelector('[data-news-state]'),link=cell?.closest('a');
+      const index=Array.from(body.closest('table').tHead.rows[0].cells).findIndex(th=>th.textContent.trim().toLowerCase().startsWith('price'));
+      return {surface:bodyId,symbol_visible:exposed(button),badge_visible:exposed(cell),
+        state:exposed(cell)?cell.dataset.newsState:null,label:exposed(cell)?cell.textContent:null,
+        title:exposed(link)?link.getAttribute('aria-label'):null,url:exposed(link)?link.href:null,
+        price:exposed(row.cells[index])?row.cells[index].textContent.split('$')[1]?.match(/^[\d.,]+/)?.[0]:null};
+    }
+    return {surface:bodyId,symbol_visible:false,badge_visible:false,state:null};
+  }
+  function recordBell(kind,hits,scheduledAt){
+    const observed=Date.now();
+    const readings=hits.map(hit=>({ticker:hit.ticker,trigger_price:hit.price,market_at:hit.market_at,
+      panels:['mover-body','dock-body'].map(id=>bellRow(hit.ticker,id))}));
+    bellLog.events.push({kind,scheduled_at_ms:scheduledAt,observed_at_ms:observed,
+      frame_sent_at:frame?.sent_at,hidden:document.hidden,view:feed,band:$('price-band').value,readings});
+    if(bellLog.events.length>500){bellLog.events.shift();bellLog.omitted++;}
+    if(!saveBellTimer)saveBellTimer=setTimeout(saveBellLog,500);
+  }
   let bellAudio=null,bellEnabled=false,previousMovers=null,lastBell=-Infinity;
   try{const tone=localStorage.getItem('wt.run-tone');if(['bell','double','soft'].includes(tone))$('run-tone').value=tone;}catch{}
   const bellVolume=$('bell-volume');
@@ -141,7 +196,13 @@ if(typeof document!=='undefined') (()=>{
       lastBurstSymbol=hit.ticker;
       $('burst-latest').hidden=false;
       $('burst-latest').textContent='Burst · '+hit.ticker+' $'+hit.price+' · '+et(hit.market_at);
-      ring(true,Math.min(index*.13,1));
+      const offset=Math.min(index*.13,1);
+      if(bellAudio?.state==='running'&&Number(bellVolume.value)>0){
+        const scheduledAt=Date.now()+offset*1000;
+        ring(true,offset);
+        if(offset)setTimeout(()=>recordBell('first-burst',[hit],scheduledAt),offset*1000);
+        else recordBell('first-burst',[hit],scheduledAt);
+      }
     });
   }
   function setBell(enabled){
@@ -168,15 +229,18 @@ if(typeof document!=='undefined') (()=>{
     const current=frame.scanner?.[$('price-band').value]?.fresh?.rows;
     if(!bellEnabled || !current || frame.preview || frame.state!=='receiving' ||
         !Number.isFinite(frame.sent_at) || Math.abs(Date.now()/1000-frame.sent_at)>3){previousMovers=null;return;}
-    let advanced=false;
+    const advanced=[];
     const next=new Map();
     for(const row of current){
       if(!visibleInstrument(row))continue;
       next.set(row.ticker,row);
-      if(previousMovers && qualifyingUptick(previousMovers.get(row.ticker),row))advanced=true;
+      if(previousMovers && qualifyingUptick(previousMovers.get(row.ticker),row))advanced.push(row);
     }
     previousMovers=next;
-    if(advanced && performance.now()-lastBell>=1000){ring();lastBell=performance.now();}
+    if(advanced.length && performance.now()-lastBell>=1000){
+      const scheduledAt=Date.now();ring();lastBell=performance.now();
+      if(bellAudio?.state==='running'&&Number(bellVolume.value)>0)recordBell('run',advanced,scheduledAt);
+    }
   }
   const charts=discover.popped ? null : window.createLinkedCharts(()=>user);
   if(['all','up','down'].includes(discover.initialDirection))$('move-filter').value=discover.initialDirection;
@@ -263,9 +327,11 @@ if(typeof document!=='undefined') (()=>{
       const data=await res.json(), arrived=Date.now()/1000, nextTimes=new Map();
       if(data.unchanged && version && version===data.article_version){
         marketNews.sources=data.sources;
+        marketNews.scanner_checks=data.scanner_checks;
+        marketNews.scanner_checks_enabled=data.scanner_checks_enabled;
         marketNews.revision=data.revision;
         newsRefreshFailed=false;
-        showMarketNews();
+        showMarketNews();if(frame)renderRows();
         return;
       }
       for(const item of data.articles){
@@ -452,11 +518,15 @@ if(typeof document!=='undefined') (()=>{
   function latestStory(ticker,now){
     return frame?.preview?null:newsByTicker.get(ticker)?.find(s=>s.published_at<=now && now-s.published_at<=86400);
   }
-  function newsCell(story,now){
+  function newsCell(ticker,story,now){
     const [value,stamp,headline,band]=Discover.metric('news',{},null,story,now);
-    if(!band)return {html:'—',className:'missing',title:frame?.preview?'Recorded news unavailable':
-      !marketNews||newsRefreshFailed?'News feed unavailable':headline};
-    const badge='<span class="news-age '+band+'">'+esc(value)+'</span>';
+    if(!band){
+      if(frame?.preview)return {html:'—',className:'missing',title:'Recorded news unavailable'};
+      const status=tickerNewsState(ticker,marketNews,newsRefreshFailed,now);
+      return {html:'<span class="news-state '+status.state+'" data-news-state="'+status.state+'">'+status.label+'</span>',
+        className:'',title:status.detail};
+    }
+    const badge='<span data-news-state="matched" class="news-age '+band+'">'+esc(value)+'</span>';
     const link=/^https?:\/\//i.test(story.url)?'<a href="'+esc(story.url)+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc(headline)+'">'+badge+'</a>':badge;
     const basis=story.ticker_basis?[story.ticker_basis,story.provider_ticker?'provider tagged '+story.provider_ticker:''].filter(Boolean).join(' · '):'';
     return {html:link+'<small>'+esc(stamp)+'</small>',className:'',title:['Latest headline',headline,basis].filter(Boolean).join(' · ')};
@@ -485,7 +555,7 @@ if(typeof document!=='undefined') (()=>{
         tr.insertCell().append(btn);tr.insertCell();tr.insertCell();tr.insertCell();tr.insertCell();
       }
       existing.delete(r.ticker);
-      const news=tr.cells[1],badge=newsCell(latestStory(r.ticker,now),now);
+      const news=tr.cells[1],badge=newsCell(r.ticker,latestStory(r.ticker,now),now);
       if(news.rendered!==badge.html){news.innerHTML=badge.html;news.rendered=badge.html;}
       if(news.title!==badge.title)news.title=badge.title;
       if(news.className!==badge.className)news.className=badge.className;
@@ -570,13 +640,13 @@ if(typeof document!=='undefined') (()=>{
       ];
       const classes=['','',color(r[field])],titles=['','',''];
       if(feed==='fresh'){
-        const badge=newsCell(storyFor(r),now);
+        const badge=newsCell(r.ticker,storyFor(r),now);
         cells.splice(1,0,badge.html);classes.splice(1,0,badge.className);titles.splice(1,0,badge.title);
       }
       for(const col of discover.columns){
         if(col==='news'){
           if(feed==='fresh')continue;
-          const badge=newsCell(storyFor(r),now);
+          const badge=newsCell(r.ticker,storyFor(r),now);
           cells.push(badge.html);classes.push(badge.className);titles.push(badge.title);
         }else if(col==='age'){
           cells.push(age===null?'—':age.toFixed(1)+'s'+(stale?'<small>Stale</small>':''));
@@ -657,7 +727,7 @@ if(typeof document!=='undefined') (()=>{
   $('new-plan').onclick=()=>{locked=null;store();applyPlan();};
   $('export-plan').onclick=()=>{if(!locked)return;const url=URL.createObjectURL(new Blob([JSON.stringify(locked,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download='watchtower-paper-plan-'+selection+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   $('export-timing').onclick=()=>{
-    const payload={exported_at:new Date().toISOString(),samples:timingSamples,omitted_samples:timingDropped,chart_updates:charts?.exportTiming() || {samples:[],omitted:0},
+    const payload={exported_at:new Date().toISOString(),samples:timingSamples,omitted_samples:timingDropped,bell_evidence:bellLog,chart_updates:charts?.exportTiming() || {samples:[],omitted:0},
       note:'Last 1000 visible-tab frame samples. Wall-clock ages include clock offset; latest_event_age is the newest stream event, not all trades. Selected-event age includes inactivity. Monotonic callback time includes parsing and rendering work before requestAnimationFrame; it does not prove physical screen paint or Warrior parity.'};
     const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'})),a=document.createElement('a');
     a.href=url;a.download='watchtower-browser-timing.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);

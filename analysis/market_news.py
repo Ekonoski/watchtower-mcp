@@ -91,6 +91,7 @@ class MarketNews:
         self.revision = 0
         self.article_version = uuid4().hex
         self.issuers = {}
+        self.scanner_checks = {source: {} for source in SCANNER_FEEDS}
         self.release_symbols = {}
         self.access_reader = AccessNewswire()
 
@@ -218,6 +219,8 @@ class MarketNews:
             if source in self.health:
                 status["sources"][source] = {**self.health[source], 'on_demand':True}
         if ticker is None:
+            status["scanner_checks_enabled"] = bool(getattr(self.provider, "fmp_key", None))
+            status["scanner_checks"] = self.scanner_checks
             status["article_version"] = self.article_version
             if known_articles == self.article_version:
                 return {**status, "unchanged": True}
@@ -274,6 +277,10 @@ class MarketNews:
                         latest[ticker] = max(latest.get(ticker, 0), row['published_at'])
                 version = self.article_version
             checked = {t: value for t, value in checked.items() if now-value[0] < 90}
+            evidence = self.scanner_checks[source]
+            for ticker in list(evidence):
+                if now - evidence[ticker]["at"] >= 90:
+                    del evidence[ticker]
             single.intersection_update(priorities)
             due = []
             for ticker, priority in priorities.items():
@@ -293,6 +300,8 @@ class MarketNews:
                     tickers = [t for t in tickers if t not in single]
                 for ticker in tickers:
                     checked[ticker] = (now, priorities[ticker])
+                    evidence[ticker] = {"state": "checking", "at": now}
+                self.revision = now
                 try:
                     rows, invalid, capped = await asyncio.to_thread(self.fetch_scanner_news, source, tickers, now)
                     changed = False
@@ -305,10 +314,16 @@ class MarketNews:
                     else:
                         single.difference_update(tickers)
                     self.health[source] = dict(checked_at=time.time(), tickers=tickers, invalid=invalid, capped=capped)
+                    state = "incomplete" if capped or invalid else "checked"
                     delay = 3
                 except Exception as exc:
                     self.health[source] = dict(checked_at=time.time(), tickers=tickers, error=str(exc))
+                    state = "failed"
                     delay = 30
+                finished = time.time()
+                for ticker in tickers:
+                    evidence[ticker] = {"state": state, "at": finished}
+                self.revision = finished
             await asyncio.sleep(delay)
 
     def fetch_burst(self,ticker,source):
